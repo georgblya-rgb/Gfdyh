@@ -1,0 +1,19 @@
+# Секреты и локальное состояние — никогда не коммитить
+.env
+*.db
+*.db-journal
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
