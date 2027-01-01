@@ -62,8 +62,10 @@ func build() -> Dictionary:
 	_build_grass()
 	_build_rocks_and_bushes()
 	_build_camp()
-	# Множество ключей чанков из всех данных + стартовая прогрузка за экраном
-	# стартового меню (лагерь, радиус 120 м синхронно).
+	# Множество ключей чанков из всех данных. КРАШ-ФИКС: синхронная
+	# прогрузка радиуса 120 м в _ready блокировала главный поток до
+	# первого кадра (на телефоне — фриза/убийство приложения). Теперь
+	# чанки стримит обычный бюджетный путь (2 мс/кадр) от фокуса.
 	var keyset := {}
 	for k in _chunk_trees.keys():
 		keyset[k] = true
@@ -72,7 +74,7 @@ func build() -> Dictionary:
 	_all_keys.clear()
 	for k in keyset.keys():
 		_all_keys.append(String(k))
-	preload_chunks_around(Vector3(TerrainMath.CAMP_CENTER.x, 0.0, TerrainMath.CAMP_CENTER.y), 120.0)
+	set_focus(Vector3(TerrainMath.CAMP_CENTER.x, 0.0, TerrainMath.CAMP_CENTER.y), Vector3.FORWARD, false)
 	return {"fire_light": fire_light, "tree_positions": tree_positions, "water_mat": _water_mat}
 
 

@@ -62,6 +62,7 @@ var _damage_rect: ColorRect
 var _dmg_tween: Tween
 var _prev_health_frac: float = 1.0
 var _start_root: Control
+var _start_note: Label
 var _pause_root: Control
 var _fps_label: Label
 var _sound_buttons: Array[Button] = []
@@ -353,6 +354,13 @@ func is_touch_sprinting() -> bool:
 
 
 # ------------------------------------------------------------------ публичное
+
+## Диагностика на экране (safe mode): boot-лог с прошлого запуска.
+func set_start_note(t: String) -> void:
+	if _start_note != null:
+		_start_note.text = t
+		_start_note.visible = t != ""
+
 
 func show_start() -> void:
 	_start_root.visible = true
@@ -1204,6 +1212,9 @@ func _build_menus() -> void:
 	sv.add_child(row)
 	sv.add_child(_center_label(_controls_text(), 14, COL_MUTED))
 	sv.add_child(_center_label("Версия " + String(ProjectSettings.get_setting("application/config/version", "0.2.0")), 12, COL_MUTED))
+	_start_note = _center_label("", 12, COL_MUTED)
+	_start_note.visible = false
+	sv.add_child(_start_note)
 	_start_root.visible = false
 
 	# Пауза.

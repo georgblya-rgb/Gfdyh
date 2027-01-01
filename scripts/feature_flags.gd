@@ -113,6 +113,20 @@ static func boot_log(msg: String) -> void:
 	f.close()
 
 
+## Последние N строк boot.log — для экрана в safe mode (диагностика с телефона).
+static func boot_tail(n: int) -> String:
+	var f := FileAccess.open(_BOOT_LOG, FileAccess.READ)
+	if f == null:
+		return ""
+	var lines := f.get_as_text().split("\n")
+	f.close()
+	var out: Array[String] = []
+	for i in range(maxi(0, lines.size() - n), lines.size()):
+		if lines[i] != "":
+			out.append(lines[i])
+	return "\n".join(out)
+
+
 static func _read_marker() -> String:
 	var f := FileAccess.open(_BOOT_MARKER, FileAccess.READ)
 	if f == null:

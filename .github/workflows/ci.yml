@@ -9,6 +9,10 @@ on:
         description: "features.cfg для эмулятора, напр. 'animal_models=false pbr=false glow=false' (пусто = все вкл)"
         required: false
         default: ""
+      build_diag:
+        description: "Диагностический OpenGL APK (минимальные настройки): введи true"
+        required: false
+        default: ""
 
 env:
   GODOT_VERSION: "4.8-stable"
@@ -419,13 +423,21 @@ jobs:
           "$BT/apksigner" sign --ks /tmp/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out build/android-x86/Ohota3D-x86.apk build/android-x86/hunt3d-x86-aligned.apk
           "$BT/apksigner" verify --print-certs build/android-x86/Ohota3D-x86.apk | tee sign-x86.log
 
+      - name: Enable KVM (иначе эмулятор не стартует на раннере)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --action=change || true
+          ls -l /dev/kvm || echo "no /dev/kvm - software emulation fallback"
+
       - name: Boot on emulator 60s, capture screen + logcat + boot.log
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
-          target: google_apis
+          target: default
           arch: x86_64
           profile: pixel_6
+          emulator-boot-timeout: 1200
           script: |
             adb install -r build/android-x86/Ohota3D-x86.apk
             adb shell monkey -p ru.hunt3d.village -c android.intent.category.LAUNCHER 1 || true
@@ -468,5 +480,120 @@ jobs:
             emulator-screen.png
             pid.txt
             sign-x86.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+  diagnostic:
+    name: Diagnostic APK (OpenGL, minimal)
+    if: inputs.build_diag == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-34 platforms;android-35 build-tools;34.0.0 build-tools;35.0.0"
+
+      - name: Download Godot + export templates
+        run: |
+          mkdir -p /tmp/godot
+          curl -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          chmod +x "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          echo "GODOT=/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
+          curl -fsSL -o /tmp/templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          VER="${GODOT_VERSION/-stable/.stable}"
+          mkdir -p "$HOME/.local/share/godot/export_templates/$VER"
+          unzip -q /tmp/templates.tpz -d /tmp/tpz
+          if [ -d /tmp/tpz/templates ]; then
+            cp -r /tmp/tpz/templates/* "$HOME/.local/share/godot/export_templates/$VER/"
+          else
+            cp -r /tmp/tpz/* "$HOME/.local/share/godot/export_templates/$VER/"
+          fi
+
+      - name: Editor settings + keystore patch
+        run: |
+          set -o pipefail
+          "$GODOT" --headless --editor --path . --quit 2>&1 | tail -n 3 || true
+          SDK_PATH="$(dirname "$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n1)")"
+          SDK_ROOT="$(cd "$SDK_PATH/.." && pwd)"
+          python3 - "$SDK_ROOT" <<'PY'
+          import glob, os, sys
+          sdk = sys.argv[1]
+          files = glob.glob(os.path.expanduser("~/.local/share/godot/editor_settings-*.tres")) + glob.glob(os.path.expanduser("~/.config/godot/editor_settings-*.tres"))
+          key = "export/android/android_sdk_path"
+          for path in files:
+              text = open(path, encoding="utf-8").read()
+              if key in text:
+                  continue
+              line = '%s = "%s"\n' % (key, sdk)
+              if "[resource]" in text:
+                  text = text.replace("[resource]", "[resource]\n" + line, 1)
+              else:
+                  text += line
+              open(path, "w", encoding="utf-8").write(text)
+          PY
+          cp debug.keystore /tmp/debug.keystore
+          python3 - <<'PY'
+          p = "export_presets.cfg"; s = open(p, encoding="utf-8").read()
+          repl = {
+              "keystore/debug": 'keystore/debug="/tmp/debug.keystore"',
+              "keystore/debug_password": 'keystore/debug_password="android"',
+              "keystore/debug_user": 'keystore/debug_user="androiddebugkey"',
+          }
+          for k, v in repl.items():
+              lines = s.splitlines()
+              for i, ln in enumerate(lines):
+                  if ln.startswith(k + "="):
+                      lines[i] = v
+              s = "\n".join(lines) + "\n"
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+
+      - name: OpenGL + minimal features + version stamp
+        run: |
+          python3 - <<'PY'
+          import os, re
+          # OpenGL-путь вместо Vulkan/Mobile: главный тест гипотезы Mali.
+          p = "project.godot"; s = open(p, encoding="utf-8").read()
+          s = re.sub(r'rendering_method="[^"]*"', 'rendering_method="gl_compatibility"', s, count=1)
+          s = re.sub(r'rendering_method\.mobile="[^"]*"', 'rendering_method.mobile="gl_compatibility"', s, count=1)
+          open(p, "w", encoding="utf-8").write(s)
+          # Всё тяжёлое этапа 3 выключено, животные - заглушки.
+          keys = ["pbr","terrain_noise","glow","volumetric","light_shafts","ambient_particles","blood_burst","color_moods","animal_models"]
+          open("features.cfg", "w", encoding="utf-8").write("[features]\n" + "\n".join(k + "=false" for k in keys) + "\n")
+          run = os.environ.get("GITHUB_RUN_NUMBER", "0")
+          p = "export_presets.cfg"; s = open(p, encoding="utf-8").read()
+          s = re.sub(r"version/code=\d+", "version/code=" + run, s, count=1)
+          open(p, "w", encoding="utf-8").write(s)
+          print("diagnostic config baked")
+          PY
+
+      - name: Export + sign diagnostic APK
+        run: |
+          set -o pipefail
+          mkdir -p build/diag
+          "$GODOT" --headless --path . --import 2>&1 | tail -n 3
+          "$GODOT" --headless --path . --export-debug "Android" build/diag/Ohota3D-diag.apk 2>&1 | tee export-diag.log | tail -n 20
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
+          "$BT/zipalign" -f 4 build/diag/Ohota3D-diag.apk build/diag/Ohota3D-diag-aligned.apk
+          "$BT/apksigner" sign --ks /tmp/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out build/diag/Ohota3D-diag-signed.apk build/diag/Ohota3D-diag-aligned.apk
+          "$BT/apksigner" verify --print-certs build/diag/Ohota3D-diag-signed.apk
+          ls -la build/diag/
+
+      - name: Upload diagnostic APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostic-apk-${{ github.run_number }}
+          path: build/diag/Ohota3D-diag-signed.apk
           if-no-files-found: ignore
           retention-days: 30

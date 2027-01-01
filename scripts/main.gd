@@ -253,9 +253,11 @@ func _ready() -> void:
 		_hud.show_start()
 		if FeatureFlags.safe_mode:
 			_hud.toast("Безопасный режим после сбоя: упрощённая графика", 6.0)
+			_hud.set_start_note(FeatureFlags.boot_tail(6))
 		Sfx.set_music(true)
 	else:
 		_start_screenshot_mode()
+	_spawn_rest_deferred()
 
 
 func _notification(what: int) -> void:
@@ -1689,9 +1691,22 @@ func _pick_animal_data() -> AnimalData:
 
 
 func _spawn_initial_animals() -> void:
+	# КРАШ-ФИКС: в _ready спавним только героя у лагеря (фон меню).
+	# Остальные — потоково после меню (_spawn_rest_deferred), без
+	# блокировки главного потока загрузкой моделей всех видов сразу.
 	_spawn_animal("deer", TerrainMath.ground_pos(3.5, 15.0, 0.2), true)
-	while _animals.size() < ANIMAL_MAX:
+
+
+## Доспавн до ANIMAL_MAX по 2 зверя в кадр (загрузка моделей не висит
+## на стартовом экране; ошибки одной модели не должны ронять старт).
+func _spawn_rest_deferred() -> void:
+	var guard := 0
+	while _animals.size() < ANIMAL_MAX and guard < 400:
 		_spawn_animal()
+		guard += 1
+		if guard % 2 == 0:
+			await get_tree().process_frame
+	FeatureFlags.boot_log("animals_rest_done n=%d" % _animals.size())
 
 
 ## Видовой состав по зонам (этап 2): болото — кабаны, горы — медведи и кабаны.

@@ -389,6 +389,12 @@ func _run_tests() -> void:
 	var animals: Array = main.get("_animals")
 	var player = main.get("_player")
 	check(player != null, "main: игрок создан")
+	# Краш-фикс: спавн потоковый после меню — ждём, пока добьёт до 26.
+	for w in 1200:
+		animals = main.get("_animals")
+		if animals.size() >= 26:
+			break
+		await get_tree().process_frame
 	check(animals.size() == 26, "спавнер: 26 животных в стартовом спавне (есть %d)" % animals.size())
 	check(player != null and (player as Node).is_inside_tree(), "main: игрок в дереве сцены")
 	var wb = main.get("_world_builder")
@@ -396,7 +402,13 @@ func _run_tests() -> void:
 	if wb != null:
 		var cc: Dictionary = wb.call("chunk_counts")
 		check(int(cc.get("total", 0)) > 100, "чанки: карта разбита (%d чанков)" % int(cc.get("total", 0)))
-		check(int(cc.get("loaded", 0)) > 0, "чанки: стартовые прогружены за меню (%d)" % int(cc.get("loaded", 0)))
+		# Краш-фикс: чанки стримятся бюджетно — ждём первую порцию.
+		for w2 in 1200:
+			cc = wb.call("chunk_counts")
+			if int(cc.get("loaded", 0)) > 0:
+				break
+			await get_tree().process_frame
+		check(int(cc.get("loaded", 0)) > 0, "чанки: стартовые подгрузились потоком (%d)" % int(cc.get("loaded", 0)))
 	print("-- main: старт игры --")
 	main.call("_start_game")
 	check(not bool(player.get("frozen")), "main: _start_game разморозил игрока")
