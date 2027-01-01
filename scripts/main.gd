@@ -824,15 +824,15 @@ func _apply_quality(initial: bool) -> void:
 	# Чёткость прежде всего: на High масштаб 1.0 (родное разрешение), без TAA/FXAA.
 	var vp_rid: RID = vp.call("get_viewport_rid") if vp.has_method("get_viewport_rid") else RID()
 	if vp_rid.is_valid() and RenderingServer.has_method("viewport_set_scaling_3d_mode"):
-		RenderingServer.viewport_set_scaling_3d_mode(vp_rid, Viewport.SCALING_3D_MODE_BILINEAR)
+		RenderingServer.viewport_set_scaling_3d_mode(vp_rid, RenderingServer.VIEWPORT_SCALING_3D_MODE_BILINEAR)
 		RenderingServer.viewport_set_scaling_3d_scale(vp_rid, scale)
-	var msaa := Viewport.MSAA_DISABLED
+	var msaa := RenderingServer.VIEWPORT_MSAA_DISABLED
 	match _quality_level:
 		"medium":
-			msaa = Viewport.MSAA_2X
+			msaa = RenderingServer.VIEWPORT_MSAA_2X
 		"high":
 			# ПК (Forward+): 4x. Телефон (Mobile): 2x — дешевле и всё ещё гладко.
-			msaa = Viewport.MSAA_2X if (_hud != null and _hud.touch_mode) else Viewport.MSAA_4X
+			msaa = RenderingServer.VIEWPORT_MSAA_2X if (_hud != null and _hud.touch_mode) else RenderingServer.VIEWPORT_MSAA_4X
 	if vp_rid.is_valid() and RenderingServer.has_method("viewport_set_msaa_3d"):
 		RenderingServer.viewport_set_msaa_3d(vp_rid, msaa)
 	if _player != null and _player.camera != null:

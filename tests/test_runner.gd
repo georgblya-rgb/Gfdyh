@@ -311,7 +311,7 @@ func _run_tests() -> void:
 		var tp: Vector3 = target.global_position
 		player.global_position = Vector3(tp.x + 3.0, tp.y, tp.z)
 		player.global_position.y = tp.y
-		var d := tp - player.global_position
+		var d: Vector3 = tp - player.global_position
 		d.y = 0.0
 		player.set("yaw", atan2(-d.x, -d.z))
 		player.set("pitch", -0.05)
