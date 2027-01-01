@@ -166,11 +166,11 @@ class Joystick:
 			elif not t.pressed and t.index == _active_id:
 				reset_all()
 				accept_event()
-			elif event is InputEventScreenDrag:
-				var d := event as InputEventScreenDrag
-				if d.index == _active_id:
-					_update(d.position)
-					accept_event()
+		elif event is InputEventScreenDrag:
+			var d := event as InputEventScreenDrag
+			if d.index == _active_id:
+				_update(d.position)
+				accept_event()
 		elif use_mouse and event is InputEventMouseButton:
 			var mb := event as InputEventMouseButton
 			if mb.button_index == MOUSE_BUTTON_LEFT:
