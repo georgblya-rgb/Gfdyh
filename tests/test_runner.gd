@@ -390,7 +390,7 @@ func _stage2_checks(main: Node) -> void:
 		sarr[Mesh.ARRAY_TEX_UV] = suv
 		syn.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, sarr)
 		var split := village.call("_split_house_mesh", syn) as ArrayMesh
-		check(split != null and split.get_surface_count() == 2, "дома2: сплиттер делит меш на стены и крышу (синтетика)")
+		check(split != null and split.get_surface_count() == 2, "дома2: сплиттер делит меш на стены и крышу (синтетика, diag: split=%s sv=%d)" % [str(split.get_surface_count()) if split != null else "null", sv.size()])
 		if split != null and split.get_surface_count() == 2:
 			var m0 := split.surface_get_material(0) as StandardMaterial3D
 			var m1 := split.surface_get_material(1) as StandardMaterial3D
