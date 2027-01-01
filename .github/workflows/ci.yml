@@ -46,7 +46,8 @@ jobs:
         run: |
           set -o pipefail
           timeout -k 10s 240 "$GODOT" --headless --path . --quit-after 400000 res://scenes/main.tscn -- --fly=15 2>&1 | tee fly.log
-          grep "^PERF" fly.log || true
+          grep "^PERF" fly.log | while IFS= read -r line; do echo "::error file=fly.log::$line"; done
+          grep -q "^PERF" fly.log || echo "::error file=fly.log::NO PERF LINE FOUND"
 
       - name: Fail on script errors in logs
         if: always()
