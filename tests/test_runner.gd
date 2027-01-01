@@ -356,7 +356,7 @@ func _stage2_checks(main: Node) -> void:
 				for ch in node.get_children():
 					stack.append(ch)
 			check(not white_found, "дома2: ни одной белой поверхности (белый дом задании стр.2)")
-			check(split_found, "дома2: меш разделён на стены и крышу")
+			check(split_found, "дома2: меш разделён на стены и крышу (diag: " + _house_diag(troot) + ")")
 		troot.queue_free()
 		await get_tree().process_frame
 	# Заяц: полноценная модель без подписи-заглушки.
@@ -377,6 +377,28 @@ func _stage2_checks(main: Node) -> void:
 	check(rabbit.get("_label3d") == null, "заяц2: _label3d не создан (подпись не висит в мире)")
 	rabbit.queue_free()
 	await get_tree().process_frame
+
+
+func _house_diag(root: Node) -> String:
+	var parts: Array[String] = []
+	var stack: Array = [root]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		if node is MeshInstance3D:
+			var mi := node as MeshInstance3D
+			var mc := "null"
+			var sc := -1
+			var blank := "?"
+			if mi.mesh != null:
+				mc = mi.mesh.get_class()
+				sc = mi.mesh.get_surface_count()
+				if sc > 0:
+					var sm := mi.mesh.surface_get_material(0) as StandardMaterial3D
+					blank = "noSM" if sm == null else ("tex" if sm.albedo_texture != null else str(sm.albedo_color))
+			parts.append("%s mesh=%s surf=%d mat0=%s ovr=%s" % [str(node.name), mc, sc, blank, str(mi.material_override != null)])
+		for ch in node.get_children():
+			stack.append(ch)
+	return "; ".join(parts)
 
 
 func _run_tests() -> void:
