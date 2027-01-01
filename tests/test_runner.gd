@@ -226,6 +226,28 @@ func _run_tests() -> void:
 	Sfx.set_volumes(0.0, 0.0, 0.0)
 	check(true, "настройки: нулевые громкости не роняют звук")
 
+	print("-- блок 6: полный склад, нулевые деньги, баланс --")
+	_fresh(0)
+	check(not bool(GameState.buy_car()), "нулевые деньги: машину не купить")
+	check(not bool(GameState.buy_dog()["ok"]) and String(GameState.buy_dog().get("reason", "")) == "money", "нулевые деньги: собака не продаётся")
+	check(GameState.money == 0, "нулевые деньги: баланс не уходит в минус")
+	check(not GameState.spend(1), "нулевые деньги: spend(1) отклоняется")
+	# Полный склад: дозапись частичная, лишнее не теряется молча из баланса.
+	_fresh(0)
+	GameState.stock["meat"] = GameState.capacity()
+	check(GameState.add_item("meat", 5) == 0 and GameState.used() == GameState.capacity(), "полный склад: ничего сверх лимита")
+	GameState.stock["meat"] = GameState.capacity() - 2
+	check(GameState.add_item("meat", 5) == 2, "полный склад: частичная дозапись до лимита")
+	# Баланс: первая покупка (дробовик 650$) — досягаема за разумную добычу,
+	# а не за часы: 22 шт. мяса по 30$ хватает с запасом.
+	check(int(GameState.ITEM_PRICES["meat"]) * 22 >= 650, "баланс: дробовик достижим без grind'а")
+	check(int(GameState.ITEM_PRICES["meat"]) * 2 + 60 >= 120, "баланс: стартовая винтовка с патронами по карману новичку")
+	# Сейв при полном складе не теряет товар.
+	GameState.save()
+	GameState.stock["meat"] = 0
+	GameState.load_save()
+	check(GameState.used() == GameState.capacity(), "полный склад: товар переживает сейв")
+
 	print("-- сохранение/загрузка, битый сейв --")
 	_fresh(0)
 	GameState.money = 777
