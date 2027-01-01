@@ -422,7 +422,7 @@ func _run_tests() -> void:
 		target = animals[0]
 	check(target != null, "выстрел: есть цель")
 	if target != null:
-		target.call("set_photo_hold", true) ## цель замерла - выстрел не зависит от блуждания
+		target.call("_enter_state", 0) ## IDLE: зверь стоит, но уязвим (photo_hold нельзя - take_damage false)
 		var hp_before := int(target.get("health"))
 		var tp: Vector3 = target.global_position
 		player.global_position = Vector3(tp.x + 3.0, tp.y, tp.z)
