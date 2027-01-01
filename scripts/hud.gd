@@ -1,0 +1,788 @@
+class_name GameHud
+extends CanvasLayer
+## Весь интерфейс на русском: HUD, сенсорное управление (джойстик, свайп-
+## обзор, кнопки), стартовое меню и пауза с настройками графики/звука.
+## Кнопки сенсорного UI не ниже 52 px, шрифт Montserrat (кириллица) из
+## assets/fonts — если файла нет, работает встроенный шрифт Godot.
+
+signal play_requested
+signal resume_requested
+signal pause_requested
+signal quality_cycle_requested
+signal sound_toggle_requested
+signal reset_requested
+signal weapon_requested
+signal shop_requested
+signal village_requested
+signal car_requested
+signal look_delta(delta_rad: Vector2)
+
+const RES_FONT := "res://assets/fonts/Montserrat-Regular.ttf"
+const RES_FONT_BOLD := "res://assets/fonts/Montserrat-Bold.ttf"
+const COL_PANEL := Color(0.070, 0.102, 0.086, 0.92)
+const COL_ACCENT := Color(0.545, 0.831, 0.314)
+const COL_ACCENT2 := Color(0.878, 0.643, 0.294)
+const COL_DANGER := Color(0.878, 0.337, 0.247)
+const COL_TEXT := Color(0.914, 0.945, 0.902)
+const COL_MUTED := Color(0.624, 0.690, 0.639)
+
+## Ставит main до add_child (аргумент командной строки --touch-ui).
+var force_touch_ui: bool = false
+var touch_mode: bool = false
+## Истина, пока зажата сенсорная кнопка «Огонь» (читает main).
+var fire_pressed: bool = false
+
+var _font: Font
+var _font_bold: Font
+var _hp_bar: ProgressBar
+var _hp_fill: StyleBoxFlat
+var _money_label: Label
+var _stock_label: Label
+var _weapon_name_label: Label
+var _ammo_label: Label
+var _hitmarker: Label
+var _hit_timer: float = 0.0
+var _toast_box: VBoxContainer
+var _hint_pill: PanelContainer
+var _hint_label: Label
+var _danger_label: Label
+var _lock_hint_pill: PanelContainer
+var _help_pill: PanelContainer
+var _damage_rect: ColorRect
+var _dmg_tween: Tween
+var _prev_health_frac: float = 1.0
+var _start_root: Control
+var _pause_root: Control
+var _fps_label: Label
+var _sound_buttons: Array[Button] = []
+var _quality_buttons: Array[Button] = []
+var _touch_ui: Control
+var _joystick: Joystick
+var _touch_buttons: Array[Button] = []
+var _look_id: int = -1
+var _cache_weapon_name: String = ""
+var _cache_ammo: int = -1
+
+
+class Joystick:
+	extends Control
+	## Плавающий виртуальный джойстик: начало — точка касания, значение
+	## value = (вправо, вперёд), длина <= 1, мёртвая зона 0.12.
+	var value := Vector2.ZERO
+	var use_mouse: bool = false
+	var _active_id: int = -1
+	var _origin := Vector2.ZERO
+	var _mouse_down: bool = false
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_STOP
+
+	func _draw() -> void:
+		var c := _origin if _origin != Vector2.ZERO else size * 0.5
+		var r := minf(size.x, size.y) * 0.5
+		if r <= 0.0:
+			return
+		draw_circle(c, r, Color(1, 1, 1, 0.10))
+		draw_arc(c, r - 1.5, 0.0, TAU, 40, Color(1, 1, 1, 0.35), 2.0, true)
+		var knob := c + Vector2(value.x, -value.y) * (r * 0.58)
+		draw_circle(knob, r * 0.36, Color(1, 1, 1, 0.30))
+		draw_arc(knob, r * 0.36, 0.0, TAU, 32, Color(1, 1, 1, 0.55), 2.0, true)
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventScreenTouch:
+			var t := event as InputEventScreenTouch
+			if t.pressed and _active_id == -1:
+				_active_id = t.index
+				_origin = t.position - global_position
+				_update(t.position)
+				accept_event()
+			elif not t.pressed and t.index == _active_id:
+				_active_id = -1
+				_reset()
+				accept_event()
+		elif event is InputEventScreenDrag:
+			var d := event as InputEventScreenDrag
+			if d.index == _active_id:
+				_update(d.position)
+				accept_event()
+		elif use_mouse and event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				if mb.pressed and not _mouse_down:
+					_mouse_down = true
+					_origin = mb.position - global_position
+					_update(mb.position)
+					accept_event()
+				elif not mb.pressed and _mouse_down:
+					_mouse_down = false
+					_reset()
+					accept_event()
+		elif use_mouse and event is InputEventMouseMotion and _mouse_down:
+			var mm := event as InputEventMouseMotion
+			_update(mm.position)
+			accept_event()
+
+	func _update(global_pos: Vector2) -> void:
+		var center := _origin + global_position
+		var d := global_pos - center
+		var max_r := 56.0
+		if d.length() > max_r:
+			d = d.normalized() * max_r
+		var v := Vector2(d.x / max_r, -d.y / max_r)
+		if v.length() < 0.12:
+			v = Vector2.ZERO
+		value = v
+		queue_redraw()
+
+	func _reset() -> void:
+		value = Vector2.ZERO
+		_origin = Vector2.ZERO
+		queue_redraw()
+
+
+func _ready() -> void:
+	_load_fonts()
+	touch_mode = force_touch_ui or DisplayServer.is_touchscreen_available() or OS.has_feature("mobile")
+	_build_hud()
+	_build_touch_ui()
+	_build_menus()
+	if _joystick != null:
+		_joystick.use_mouse = force_touch_ui
+	show_start()
+
+
+func _process(delta: float) -> void:
+	if _hit_timer > 0.0:
+		_hit_timer -= delta
+		if _hit_timer <= 0.0 and _hitmarker != null:
+			_hitmarker.visible = false
+
+
+# -------------------------------------------------------------- сенсорный обзор
+
+func _input(event: InputEvent) -> void:
+	if not touch_mode:
+		return
+	if (_start_root != null and _start_root.visible) or (_pause_root != null and _pause_root.visible):
+		return
+	if event is InputEventScreenTouch:
+		var t := event as InputEventScreenTouch
+		if t.pressed and _look_id == -1:
+			if _is_ui_touch(t.position):
+				return
+			_look_id = t.index
+		elif not t.pressed and t.index == _look_id:
+			_look_id = -1
+	elif event is InputEventScreenDrag:
+		var d := event as InputEventScreenDrag
+		if d.index == _look_id:
+			# Чувствительность свайпа как в старом коде (Po = 0.0042).
+			look_delta.emit(d.relative * 0.0042)
+
+
+func _is_ui_touch(pos: Vector2) -> bool:
+	if _joystick != null and _joystick.get_global_rect().has_point(pos):
+		return true
+	for b in _touch_buttons:
+		if b.visible and b.get_global_rect().has_point(pos):
+			return true
+	return false
+
+
+func get_touch_move() -> Vector2:
+	if _joystick != null:
+		return _joystick.value
+	return Vector2.ZERO
+
+
+func is_touch_sprinting() -> bool:
+	return _joystick != null and _joystick.value.length() > 0.92
+
+
+# ------------------------------------------------------------------ публичное
+
+func show_start() -> void:
+	_start_root.visible = true
+	_pause_root.visible = false
+	_refresh_touch()
+
+
+func show_pause() -> void:
+	_pause_root.visible = true
+	_refresh_touch()
+
+
+func hide_menus() -> void:
+	_start_root.visible = false
+	_pause_root.visible = false
+	_refresh_touch()
+
+
+func _refresh_touch() -> void:
+	_touch_ui.visible = touch_mode and not _start_root.visible and not _pause_root.visible
+
+
+func set_sound_label(text: String) -> void:
+	for b in _sound_buttons:
+		b.text = text
+
+
+func set_quality_label(text: String) -> void:
+	for b in _quality_buttons:
+		b.text = text
+
+
+func set_fps(value: int) -> void:
+	if _fps_label != null:
+		_fps_label.text = "FPS: %d" % value
+
+
+func set_health(frac: float) -> void:
+	var f := clampf(frac, 0.0, 1.0)
+	if f < _prev_health_frac - 0.001:
+		_flash_damage()
+	_prev_health_frac = f
+	if _hp_bar != null:
+		_hp_bar.value = f * 100.0
+	if _hp_fill != null:
+		_hp_fill.bg_color = COL_DANGER.lerp(COL_ACCENT, f)
+
+
+func set_money(value: int) -> void:
+	var s := "%d $" % value
+	if _money_label.text != s:
+		_money_label.text = s
+
+
+func set_stock(used_count: int, cap: int) -> void:
+	var s := "%d/%d" % [used_count, cap]
+	if _stock_label.text != s:
+		_stock_label.text = s
+
+
+func set_weapon(weapon_name: String, ammo_count: int) -> void:
+	if weapon_name != _cache_weapon_name:
+		_cache_weapon_name = weapon_name
+		_weapon_name_label.text = weapon_name
+	if ammo_count != _cache_ammo:
+		_cache_ammo = ammo_count
+		_ammo_label.text = str(ammo_count)
+
+
+func set_hint(text: String) -> void:
+	if text.is_empty():
+		_hint_pill.visible = false
+	else:
+		_hint_pill.visible = true
+		if _hint_label.text != text:
+			_hint_label.text = text
+
+
+func set_danger(text: String) -> void:
+	_danger_label.visible = not text.is_empty()
+	if _danger_label.text != text:
+		_danger_label.text = text
+
+
+func set_lock_hint(value: bool) -> void:
+	_lock_hint_pill.visible = value
+
+
+func toggle_help() -> void:
+	_help_pill.visible = not _help_pill.visible
+
+
+func flash_hitmarker() -> void:
+	_hitmarker.visible = true
+	_hit_timer = 0.18
+
+
+func toast(text: String) -> void:
+	if _toast_box.get_child_count() >= 5:
+		var first := _toast_box.get_child(0)
+		_toast_box.remove_child(first)
+		first.queue_free()
+	var pill := _pill()
+	var l := _label(text, 15)
+	pill.add_child(l)
+	pill.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_toast_box.add_child(pill)
+	var tw := create_tween()
+	tw.tween_interval(2.4)
+	tw.tween_property(pill, "modulate:a", 0.0, 0.4)
+	tw.tween_callback(pill.queue_free)
+
+
+func _flash_damage() -> void:
+	_damage_rect.color.a = 0.32
+	if _dmg_tween != null and _dmg_tween.is_valid():
+		_dmg_tween.kill()
+	_dmg_tween = create_tween()
+	_dmg_tween.tween_property(_damage_rect, "color:a", 0.0, 0.45)
+
+
+func _on_ui_click() -> void:
+	Sfx.play_ui()
+
+
+func _on_fire_down() -> void:
+	fire_pressed = true
+
+
+func _on_fire_up() -> void:
+	fire_pressed = false
+
+
+# --------------------------------------------------------------------- шрифты
+
+func _load_fonts() -> void:
+	if ResourceLoader.exists(RES_FONT):
+		_font = ResourceLoader.load(RES_FONT) as Font
+	if ResourceLoader.exists(RES_FONT_BOLD):
+		_font_bold = ResourceLoader.load(RES_FONT_BOLD) as Font
+
+
+func _apply_font(c: Control, bold: bool = false) -> void:
+	var f: Font = _font_bold if bold else _font
+	if f != null:
+		c.add_theme_font_override("font", f)
+
+
+# --------------------------------------------------------------------- стили
+
+func _sb(bg: Color, radius: int = 12, border_col := Color(1, 1, 1, 0.09), bw: int = 1, margin: float = 12.0) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = bg
+	s.set_corner_radius_all(radius)
+	if bw > 0:
+		s.set_border_width_all(bw)
+		s.border_color = border_col
+	s.content_margin_left = margin
+	s.content_margin_right = margin
+	s.content_margin_top = margin * 0.7
+	s.content_margin_bottom = margin * 0.7
+	return s
+
+
+func _pill() -> PanelContainer:
+	var pc := PanelContainer.new()
+	pc.add_theme_stylebox_override("panel", _sb(Color(0.070, 0.102, 0.086, 0.88), 10))
+	pc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return pc
+
+
+func _label(text: String, size: int = 16, color: Color = COL_TEXT, bold: bool = false) -> Label:
+	var l := Label.new()
+	l.text = text
+	_apply_font(l, bold)
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", color)
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.6))
+	l.add_theme_constant_override("shadow_offset_x", 1)
+	l.add_theme_constant_override("shadow_offset_y", 1)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+
+func _button(text: String, accent: bool = false) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(0, 52)
+	_apply_font(b, accent)
+	b.add_theme_font_size_override("font_size", 17)
+	var font_col := Color(0.05, 0.08, 0.05) if accent else COL_TEXT
+	b.add_theme_color_override("font_color", font_col)
+	b.add_theme_color_override("font_hover_color", font_col)
+	b.add_theme_color_override("font_pressed_color", font_col)
+	b.add_theme_color_override("font_disabled_color", COL_MUTED)
+	var normal_bg := COL_ACCENT if accent else Color(1, 1, 1, 0.08)
+	var border := Color(0, 0, 0, 0.18) if accent else Color(1, 1, 1, 0.10)
+	b.add_theme_stylebox_override("normal", _sb(normal_bg, 12, border))
+	b.add_theme_stylebox_override("hover", _sb(normal_bg.lightened(0.12), 12, border))
+	b.add_theme_stylebox_override("pressed", _sb(normal_bg.darkened(0.12), 12, border))
+	b.add_theme_stylebox_override("disabled", _sb(Color(1, 1, 1, 0.04), 12, border))
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	return b
+
+
+func _full_rect(c: Control) -> Control:
+	c.set_anchors_preset(Control.PRESET_FULL_RECT)
+	c.offset_left = 0
+	c.offset_top = 0
+	c.offset_right = 0
+	c.offset_bottom = 0
+	return c
+
+
+# ----------------------------------------------------------------------- HUD
+
+func _build_hud() -> void:
+	var root := Control.new()
+	root.name = "Root"
+	_full_rect(root)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(root)
+
+	_damage_rect = ColorRect.new()
+	_damage_rect.color = Color(0.85, 0.20, 0.12, 0.0)
+	_full_rect(_damage_rect)
+	_damage_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_damage_rect)
+
+	# Верхний левый угол: здоровье / деньги / склад.
+	var tl := VBoxContainer.new()
+	tl.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	tl.offset_left = 12
+	tl.offset_top = 10
+	tl.offset_right = 300
+	tl.offset_bottom = 180
+	tl.add_theme_constant_override("separation", 6)
+	tl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(tl)
+
+	var pill_hp := _pill()
+	pill_hp.custom_minimum_size = Vector2(230, 0)
+	var row_hp := HBoxContainer.new()
+	row_hp.add_theme_constant_override("separation", 10)
+	row_hp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pill_hp.add_child(row_hp)
+	row_hp.add_child(_label("Здоровье", 14, COL_MUTED))
+	_hp_bar = ProgressBar.new()
+	_hp_bar.min_value = 0.0
+	_hp_bar.max_value = 100.0
+	_hp_bar.value = 100.0
+	_hp_bar.show_percentage = false
+	_hp_bar.custom_minimum_size = Vector2(140, 14)
+	_hp_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_hp_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hp_bar.add_theme_stylebox_override("background", _sb(Color(1, 1, 1, 0.12), 7, Color(0, 0, 0, 0), 0))
+	_hp_fill = _sb(COL_ACCENT, 7, Color(0, 0, 0, 0), 0)
+	_hp_bar.add_theme_stylebox_override("fill", _hp_fill)
+	row_hp.add_child(_hp_bar)
+	tl.add_child(pill_hp)
+
+	var pill_money := _pill()
+	var row_money := HBoxContainer.new()
+	row_money.add_theme_constant_override("separation", 10)
+	row_money.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pill_money.add_child(row_money)
+	row_money.add_child(_label("Деньги", 14, COL_MUTED))
+	_money_label = _label("0 $", 16, COL_ACCENT2, true)
+	row_money.add_child(_money_label)
+	tl.add_child(pill_money)
+
+	var pill_stock := _pill()
+	var row_stock := HBoxContainer.new()
+	row_stock.add_theme_constant_override("separation", 10)
+	row_stock.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pill_stock.add_child(row_stock)
+	row_stock.add_child(_label("Склад", 14, COL_MUTED))
+	_stock_label = _label("0/20", 16, COL_TEXT, true)
+	row_stock.add_child(_stock_label)
+	tl.add_child(pill_stock)
+
+	# Низ центра: оружие и патроны.
+	var weapon_pill := _pill()
+	weapon_pill.anchor_left = 0.5
+	weapon_pill.anchor_right = 0.5
+	weapon_pill.anchor_top = 1.0
+	weapon_pill.anchor_bottom = 1.0
+	weapon_pill.offset_left = -120
+	weapon_pill.offset_right = 120
+	weapon_pill.offset_top = -98
+	weapon_pill.offset_bottom = -16
+	var weapon_box := VBoxContainer.new()
+	weapon_box.add_theme_constant_override("separation", 2)
+	weapon_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	weapon_pill.add_child(weapon_box)
+	_weapon_name_label = _label("Винтовка", 15, COL_ACCENT, true)
+	_weapon_name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	weapon_box.add_child(_weapon_name_label)
+	_ammo_label = _label("30", 30, COL_TEXT, true)
+	_ammo_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	weapon_box.add_child(_ammo_label)
+	root.add_child(weapon_pill)
+
+	# Прицел и маркер попадания.
+	_hitmarker = _label("×", 36, COL_DANGER, true)
+	_hitmarker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hitmarker.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_hitmarker.anchor_left = 0.5
+	_hitmarker.anchor_right = 0.5
+	_hitmarker.anchor_top = 0.5
+	_hitmarker.anchor_bottom = 0.5
+	_hitmarker.offset_left = -25
+	_hitmarker.offset_right = 25
+	_hitmarker.offset_top = -30
+	_hitmarker.offset_bottom = 30
+	_hitmarker.visible = false
+	root.add_child(_hitmarker)
+
+	var cross := _label("+", 26, Color(1, 1, 1, 0.9), true)
+	cross.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cross.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	cross.anchor_left = 0.5
+	cross.anchor_right = 0.5
+	cross.anchor_top = 0.5
+	cross.anchor_bottom = 0.5
+	cross.offset_left = -20
+	cross.offset_right = 20
+	cross.offset_top = -24
+	cross.offset_bottom = 24
+	root.add_child(cross)
+
+	# Тосты сверху по центру.
+	_toast_box = VBoxContainer.new()
+	_toast_box.anchor_left = 0.5
+	_toast_box.anchor_right = 0.5
+	_toast_box.offset_left = -240
+	_toast_box.offset_right = 240
+	_toast_box.offset_top = 64
+	_toast_box.offset_bottom = 64
+	_toast_box.add_theme_constant_override("separation", 6)
+	_toast_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_toast_box)
+
+	_danger_label = _label("", 20, COL_DANGER, true)
+	_danger_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_danger_label.anchor_left = 0.5
+	_danger_label.anchor_right = 0.5
+	_danger_label.offset_left = -220
+	_danger_label.offset_right = 220
+	_danger_label.offset_top = 120
+	_danger_label.offset_bottom = 152
+	_danger_label.visible = false
+	root.add_child(_danger_label)
+
+	_hint_pill = _pill()
+	_hint_pill.anchor_left = 0.5
+	_hint_pill.anchor_right = 0.5
+	_hint_pill.anchor_top = 1.0
+	_hint_pill.anchor_bottom = 1.0
+	_hint_pill.offset_left = -280
+	_hint_pill.offset_right = 280
+	_hint_pill.offset_top = -146
+	_hint_pill.offset_bottom = -106
+	_hint_label = _label("", 15, COL_TEXT)
+	_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hint_pill.add_child(_hint_label)
+	_hint_pill.visible = false
+	root.add_child(_hint_pill)
+
+	_lock_hint_pill = _pill()
+	_lock_hint_pill.anchor_left = 0.5
+	_lock_hint_pill.anchor_right = 0.5
+	_lock_hint_pill.anchor_top = 1.0
+	_lock_hint_pill.anchor_bottom = 1.0
+	_lock_hint_pill.offset_left = -300
+	_lock_hint_pill.offset_right = 300
+	_lock_hint_pill.offset_top = -196
+	_lock_hint_pill.offset_bottom = -156
+	var lock_label := _label("Кликните по экрану, чтобы продолжить", 15, COL_TEXT)
+	lock_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_lock_hint_pill.add_child(lock_label)
+	_lock_hint_pill.visible = false
+	root.add_child(_lock_hint_pill)
+
+	_help_pill = _pill()
+	_help_pill.anchor_right = 1.0
+	_help_pill.anchor_top = 1.0
+	_help_pill.anchor_bottom = 1.0
+	_help_pill.offset_left = -340
+	_help_pill.offset_right = -12
+	_help_pill.offset_top = -238
+	_help_pill.offset_bottom = -110
+	var help_label := _label(_controls_text(), 14, COL_TEXT)
+	help_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_help_pill.add_child(help_label)
+	_help_pill.visible = false
+	root.add_child(_help_pill)
+
+
+func _controls_text() -> String:
+	if touch_mode:
+		return "Джойстик слева — движение (до края — бег), свайп справа — обзор.\n«Огонь» — выстрел, «Оружие» — смена ствола, «Пауза» — меню."
+	return "WASD — движение · Shift — бег · мышь — обзор\nЛКМ — выстрел · 1/2/3 — оружие · B — магазин\nV — деревня · F — машина · H — справка · Esc — пауза\nF9 — скриншот (сохраняется в папку скриншотов)"
+
+
+# ------------------------------------------------------------- сенсорный UI
+
+func _build_touch_ui() -> void:
+	_touch_ui = Control.new()
+	_touch_ui.name = "TouchUI"
+	_full_rect(_touch_ui)
+	_touch_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_touch_ui)
+
+	_joystick = Joystick.new()
+	_joystick.name = "Joystick"
+	_joystick.anchor_top = 1.0
+	_joystick.anchor_bottom = 1.0
+	_joystick.offset_left = 16
+	_joystick.offset_right = 196
+	_joystick.offset_top = -196
+	_joystick.offset_bottom = -16
+	_touch_ui.add_child(_joystick)
+
+	var fire_btn := _button("Огонь", true)
+	fire_btn.custom_minimum_size = Vector2(96, 96)
+	fire_btn.add_theme_font_size_override("font_size", 19)
+	fire_btn.anchor_left = 1.0
+	fire_btn.anchor_right = 1.0
+	fire_btn.anchor_top = 1.0
+	fire_btn.anchor_bottom = 1.0
+	fire_btn.offset_left = -128
+	fire_btn.offset_right = -20
+	fire_btn.offset_top = -140
+	fire_btn.offset_bottom = -32
+	fire_btn.button_down.connect(_on_fire_down)
+	fire_btn.button_up.connect(_on_fire_up)
+	_touch_ui.add_child(fire_btn)
+	_touch_buttons.append(fire_btn)
+
+	var column := VBoxContainer.new()
+	column.anchor_left = 1.0
+	column.anchor_right = 1.0
+	column.anchor_top = 0.5
+	column.anchor_bottom = 0.5
+	column.offset_left = -130
+	column.offset_right = -16
+	column.offset_top = -176
+	column.offset_bottom = 176
+	column.add_theme_constant_override("separation", 10)
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_touch_ui.add_child(column)
+
+	var defs: Array = [
+		["Оружие", "weapon"],
+		["Магазин", "shop"],
+		["Дом", "village"],
+		["Машина", "car"],
+		["Пауза", "pause"],
+	]
+	for def in defs:
+		var b := _button(def[0])
+		b.custom_minimum_size = Vector2(0, 52)
+		b.pressed.connect(_on_ui_click)
+		match def[1]:
+			"weapon":
+				b.pressed.connect(func() -> void: weapon_requested.emit())
+			"shop":
+				b.pressed.connect(func() -> void: shop_requested.emit())
+			"village":
+				b.pressed.connect(func() -> void: village_requested.emit())
+			"car":
+				b.pressed.connect(func() -> void: car_requested.emit())
+			"pause":
+				b.pressed.connect(func() -> void: pause_requested.emit())
+		column.add_child(b)
+		_touch_buttons.append(b)
+
+	_touch_ui.visible = false
+
+
+# --------------------------------------------------------------------- меню
+
+func _make_menu() -> Dictionary:
+	var root := Control.new()
+	_full_rect(root)
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
+	var dim := ColorRect.new()
+	dim.color = Color(0.03, 0.05, 0.04, 0.72)
+	_full_rect(dim)
+	root.add_child(dim)
+	var center := CenterContainer.new()
+	_full_rect(center)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(center)
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(430, 0)
+	panel.add_theme_stylebox_override("panel", _sb(COL_PANEL, 18, Color(1, 1, 1, 0.10), 1, 26.0))
+	center.add_child(panel)
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(vbox)
+	add_child(root)
+	return {"root": root, "vbox": vbox}
+
+
+func _center_label(text: String, size: int, color: Color, bold: bool = false) -> Label:
+	var l := _label(text, size, color, bold)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.custom_minimum_size = Vector2(380, 0)
+	return l
+
+
+func _build_menus() -> void:
+	# Стартовое меню.
+	var start := _make_menu()
+	_start_root = start["root"]
+	var sv: VBoxContainer = start["vbox"]
+	var title_row := HBoxContainer.new()
+	title_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	title_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_row.add_child(_label("Охота ", 42, COL_TEXT, true))
+	title_row.add_child(_label("3D", 42, COL_ACCENT, true))
+	sv.add_child(title_row)
+	sv.add_child(_center_label("Броди по лесу, стреляй в зверей, продавай добычу и улучшай снаряжение", 15, COL_MUTED))
+	var play_btn := _button("Играть", true)
+	play_btn.custom_minimum_size = Vector2(240, 56)
+	play_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	play_btn.pressed.connect(_on_ui_click)
+	play_btn.pressed.connect(func() -> void: play_requested.emit())
+	sv.add_child(play_btn)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 10)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sound_btn := _button("Звук: вкл")
+	sound_btn.custom_minimum_size = Vector2(180, 52)
+	sound_btn.pressed.connect(_on_ui_click)
+	sound_btn.pressed.connect(func() -> void: sound_toggle_requested.emit())
+	row.add_child(sound_btn)
+	_sound_buttons.append(sound_btn)
+	var quality_btn := _button("Качество: …")
+	quality_btn.custom_minimum_size = Vector2(190, 52)
+	quality_btn.pressed.connect(_on_ui_click)
+	quality_btn.pressed.connect(func() -> void: quality_cycle_requested.emit())
+	row.add_child(quality_btn)
+	_quality_buttons.append(quality_btn)
+	sv.add_child(row)
+	sv.add_child(_center_label(_controls_text(), 14, COL_MUTED))
+	_start_root.visible = false
+
+	# Пауза.
+	var pause := _make_menu()
+	_pause_root = pause["root"]
+	var pv: VBoxContainer = pause["vbox"]
+	pv.add_child(_center_label("Пауза", 32, COL_TEXT, true))
+	var resume_btn := _button("Продолжить", true)
+	resume_btn.pressed.connect(_on_ui_click)
+	resume_btn.pressed.connect(func() -> void: resume_requested.emit())
+	pv.add_child(resume_btn)
+	var p_quality := _button("Качество: …")
+	p_quality.pressed.connect(_on_ui_click)
+	p_quality.pressed.connect(func() -> void: quality_cycle_requested.emit())
+	pv.add_child(p_quality)
+	_quality_buttons.append(p_quality)
+	var p_sound := _button("Звук: вкл")
+	p_sound.pressed.connect(_on_ui_click)
+	p_sound.pressed.connect(func() -> void: sound_toggle_requested.emit())
+	pv.add_child(p_sound)
+	_sound_buttons.append(p_sound)
+	var help_btn := _button("Справка")
+	help_btn.pressed.connect(_on_ui_click)
+	help_btn.pressed.connect(toggle_help)
+	pv.add_child(help_btn)
+	var reset_btn := _button("Сбросить прогресс")
+	reset_btn.add_theme_color_override("font_color", COL_DANGER)
+	reset_btn.add_theme_color_override("font_hover_color", COL_DANGER)
+	reset_btn.pressed.connect(_on_ui_click)
+	reset_btn.pressed.connect(func() -> void: reset_requested.emit())
+	pv.add_child(reset_btn)
+	_fps_label = _center_label("FPS: —", 14, COL_MUTED)
+	pv.add_child(_fps_label)
+	_pause_root.visible = false

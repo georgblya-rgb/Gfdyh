@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="WeaponData" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/weapon_data.gd" id="1_weapon"]
+
+[resource]
+script = ExtResource("1_weapon")
+key = "shotgun"
+display_name = "Дробовик"
+damage = 1
+range_m = 55.0
+fire_interval = 0.85
+spread = 0.09
+pellets = 7
+price = 650
+ammo_price = 7
+ammo_pack = 10
+start_ammo = 0

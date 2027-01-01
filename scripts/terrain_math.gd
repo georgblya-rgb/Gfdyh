@@ -1,0 +1,53 @@
+class_name TerrainMath
+extends RefCounted
+## Аналитическая высота террейна. ОДНА функция используется везде:
+## построение меша земли, HeightMap-коллизия и расстановка объектов —
+## поэтому картинка и физика никогда не разойдутся.
+## Карта 400x400 м (half = 200), как в старом коде (bt.half).
+
+const MAP_HALF := 200.0
+const VILLAGE_CENTER := Vector2(0.0, -55.0)
+const CAMP_CENTER := Vector2(0.0, 30.0)
+
+## Тропинка от лагеря (0, 30) к деревне (0, -55): лёгкое виляние по z.
+static func path_x(z: float) -> float:
+	return 3.0 * sin(z * 0.02)
+
+
+static func height_at(x: float, z: float) -> float:
+	var h: float = 1.7 * sin(x * 0.021 + 1.7) * cos(z * 0.017 - 0.6)
+	h += 1.05 * sin(x * 0.043 - 0.8) * sin(z * 0.038 + 2.1)
+	h += 0.4 * sin(x * 0.11 + 0.5) * cos(z * 0.093 - 1.3)
+	h += 0.16 * sin(x * 0.31) * sin(z * 0.27 + 1.0)
+	# Холмы по краям карты замыкают долину.
+	var edge: float = smoothstep(95.0, 196.0, maxf(absf(x), absf(z)))
+	h += edge * (4.5 + 2.5 * sin(x * 0.03 + 2.0) * cos(z * 0.026 - 1.0) + 1.5 * sin((x + z) * 0.045))
+	# Ровные площадки: деревня, лагерь и коридор тропинки.
+	var flat := 0.0
+	flat = maxf(flat, _flatten_factor(Vector2(x, z), VILLAGE_CENTER, 20.0, 34.0))
+	flat = maxf(flat, _flatten_factor(Vector2(x, z), CAMP_CENTER, 9.0, 17.0))
+	if z > -62.0 and z < 38.0:
+		var pd: float = absf(x - path_x(z))
+		flat = maxf(flat, (1.0 - smoothstep(2.5, 7.0, pd)) * 0.8)
+	return h * (1.0 - flat)
+
+
+static func _flatten_factor(p: Vector2, c: Vector2, inner: float, outer: float) -> float:
+	return 1.0 - smoothstep(inner, outer, p.distance_to(c))
+
+
+static func ground_pos(x: float, z: float, y_offset: float = 0.0) -> Vector3:
+	return Vector3(x, height_at(x, z) + y_offset, z)
+
+
+## Ограничивает позицию картой (±200 минус запас), высоту не трогает.
+static func clamp_to_map(p: Vector3, margin: float = 2.0) -> Vector3:
+	var lim := MAP_HALF - margin
+	return Vector3(clampf(p.x, -lim, lim), p.y, clampf(p.z, -lim, lim))
+
+
+## Расстояние от точки (x,z) до тропинки лагерь–деревня (для цвета/расстановки).
+static func path_distance(x: float, z: float) -> float:
+	if z < -62.0 or z > 38.0:
+		return 999.0
+	return absf(x - path_x(z))

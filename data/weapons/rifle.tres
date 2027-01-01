@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="WeaponData" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/weapon_data.gd" id="1_weapon"]
+
+[resource]
+script = ExtResource("1_weapon")
+key = "rifle"
+display_name = "Винтовка"
+damage = 1
+range_m = 150.0
+fire_interval = 0.42
+spread = 0.012
+pellets = 1
+price = 0
+ammo_price = 4
+ammo_pack = 12
+start_ammo = 30

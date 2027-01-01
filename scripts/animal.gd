@@ -1,0 +1,484 @@
+class_name Animal
+extends CharacterBody3D
+## Животное: конечный автомат ИИ отдых/еда -> прогулка -> тревога -> бегство
+## (или атака у агрессивных), реакция на игрока и на выстрелы.
+## Параметры — из Resource AnimalData (data/animals/*.tres).
+##
+## ВНИМАНИЕ (заглушка): модели с анимациями в проекте пока нет, поэтому
+## _build_placeholder_deer() собирает стилизованного оленя из примитивов
+## с пивотами ног/шеи/головы/ушей. Когда положите настоящий .glb
+## (см. ASSETS_TODO.txt), замените только эту функцию на загрузку модели,
+## а ИИ и анимация положений пивотов останутся как есть.
+
+signal died(animal: Animal, meat_added: int)
+
+enum State { IDLE, GRAZE, WALK, ALERT, FLEE, ATTACK, DEAD }
+
+var data: AnimalData
+var health: int = 2
+var state: State = State.WALK
+
+var _player: Node3D
+var _home := Vector3.ZERO
+var _target := Vector3.ZERO
+var _state_time: float = 0.0
+var _state_duration: float = 3.0
+var _walk_phase: float = 0.0
+var _flash_time: float = 0.0
+var _dead_time: float = 0.0
+var _now: float = 0.0
+var _threat_pos := Vector3.ZERO
+var _threat_time: float = 0.0
+var _ear_flick_at: float = 2.0
+var _ear_flick_time: float = 0.0
+var _photo_hold: bool = false
+var _rng := RandomNumberGenerator.new()
+
+var _rig: Node3D
+var _neck: Node3D
+var _head: Node3D
+var _legs: Array[Node3D] = []
+var _ear_l: Node3D
+var _ear_r: Node3D
+var _tail: Node3D
+var _voice: AudioStreamPlayer3D
+var _mats: Array[StandardMaterial3D] = []
+
+
+func setup(p_data: AnimalData, player: Node3D, home_center: Vector3) -> void:
+	_rng.randomize()
+	data = p_data
+	health = data.health
+	_player = player
+	_home = home_center
+	collision_layer = 4
+	collision_mask = 1
+	floor_snap_length = 0.45
+	var cs := CollisionShape3D.new()
+	cs.name = "Body"
+	var cap := CapsuleShape3D.new()
+	cap.radius = 0.42
+	cap.height = 1.9
+	cs.shape = cap
+	cs.position = Vector3(0, 0.95, 0)
+	add_child(cs)
+	_build_placeholder_deer()
+	add_to_group("animals")
+	_enter_state(State.GRAZE)
+
+
+func set_photo_hold(value: bool) -> void:
+	_photo_hold = value
+
+
+func _enter_state(s: State) -> void:
+	state = s
+	_state_time = 0.0
+	match s:
+		State.IDLE:
+			_state_duration = _rng.randf_range(2.0, 4.5)
+		State.GRAZE:
+			_state_duration = _rng.randf_range(3.0, 6.0)
+		State.WALK:
+			_state_duration = 14.0
+			_pick_target()
+		State.ALERT:
+			_state_duration = 0.35
+		State.FLEE:
+			_state_duration = 2.0
+		State.ATTACK:
+			_state_duration = 30.0
+		State.DEAD:
+			_state_duration = 0.0
+
+
+func _physics_process(delta: float) -> void:
+	_now += delta
+	if state == State.DEAD:
+		_dead_time += delta
+		if _rig != null:
+			_rig.rotation.z = lerpf(_rig.rotation.z, 1.25, minf(1.0, delta * 4.0))
+			if _dead_time > 2.2:
+				_rig.position.y -= delta * 0.5
+		if _dead_time > 3.4:
+			queue_free()
+		return
+	if _photo_hold:
+		velocity = Vector3.ZERO
+		_animate(delta, 0.0)
+		_decay_flash(delta)
+		return
+
+	_state_time += delta
+	if _threat_time > 0.0:
+		_threat_time -= delta
+	var player_pos: Vector3 = _player.global_position if is_instance_valid(_player) else global_position
+	var to_player := player_pos - global_position
+	to_player.y = 0.0
+	var dist := to_player.length()
+	var threat_pos := _threat_pos if _threat_time > 0.0 else player_pos
+
+	# Заметил игрока -> короткая тревога, затем бегство/атака.
+	if state != State.ALERT and state != State.FLEE and state != State.ATTACK:
+		if dist < data.reaction_distance:
+			_threat_pos = player_pos
+			_threat_time = 3.0
+			_enter_state(State.ALERT)
+
+	var desired := Vector3.ZERO
+	match state:
+		State.IDLE, State.GRAZE:
+			if _state_time >= _state_duration:
+				_enter_state(State.GRAZE if state == State.IDLE else State.WALK)
+		State.WALK:
+			desired = _steer(_target, data.speed * 0.35)
+			if _dist_xz(global_position, _target) < 1.3 or _state_time >= _state_duration:
+				_enter_state(State.IDLE)
+		State.ALERT:
+			_face(to_player, delta, 8.0)
+			if _state_time >= _state_duration:
+				if dist < data.reaction_distance * 1.6:
+					_enter_state(State.ATTACK if data.aggressive else State.FLEE)
+				else:
+					_enter_state(State.WALK)
+		State.FLEE:
+			var away := global_position - threat_pos
+			away.y = 0.0
+			if away.length() < 0.01:
+				away = Vector3(_rng.randf_range(-1.0, 1.0), 0, _rng.randf_range(-1.0, 1.0))
+			desired = away.normalized() * data.speed
+			var home_dist := _dist_xz(global_position, _home)
+			if home_dist > 55.0:
+				desired += (_home - global_position).normalized() * data.speed * 0.4
+			if _state_time > 1.4 and dist > data.reaction_distance * 2.4 and _threat_time <= 0.0:
+				_enter_state(State.WALK)
+		State.ATTACK:
+			desired = _steer(player_pos, data.speed * 0.92)
+			if dist < 1.7 and is_instance_valid(_player) and _player.has_method("take_damage"):
+				_player.call("take_damage", data.contact_damage * delta)
+			if dist > data.reaction_distance * 3.0:
+				_enter_state(State.WALK)
+
+	var accel := 1.0 - exp(-delta * 4.0)
+	velocity.x = lerpf(velocity.x, desired.x, accel)
+	velocity.z = lerpf(velocity.z, desired.z, accel)
+	if is_on_floor():
+		if velocity.y < 0.0:
+			velocity.y = -0.5
+	else:
+		velocity.y -= 9.8 * delta
+	move_and_slide()
+	global_position = TerrainMath.clamp_to_map(global_position, 6.0)
+
+	var hspeed := Vector2(velocity.x, velocity.z).length()
+	if hspeed > 0.25:
+		_face(Vector3(velocity.x, 0, velocity.z), delta, 5.0)
+	_animate(delta, hspeed)
+	_decay_flash(delta)
+
+
+func _decay_flash(delta: float) -> void:
+	if _flash_time > 0.0:
+		_flash_time -= delta
+		var k := clampf(_flash_time / 0.18, 0.0, 1.0)
+		for m in _mats:
+			m.emission_energy_multiplier = k * 0.85
+
+
+func _steer(target: Vector3, speed: float) -> Vector3:
+	var d := target - global_position
+	d.y = 0.0
+	if d.length() < 0.01:
+		return Vector3.ZERO
+	return d.normalized() * speed
+
+
+func _face(dir: Vector3, delta: float, rate: float) -> void:
+	if dir.length() < 0.01:
+		return
+	# Модель смотрит в -Z: yaw из направления движения.
+	var target_yaw := atan2(-dir.x, -dir.z)
+	rotation.y = lerp_angle(rotation.y, target_yaw, 1.0 - exp(-delta * rate))
+
+
+func _dist_xz(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
+
+
+func _pick_target() -> void:
+	var ang := _rng.randf_range(0.0, TAU)
+	var rad := _rng.randf_range(8.0, 38.0)
+	var x := clampf(_home.x + cos(ang) * rad, -190.0, 190.0)
+	var z := clampf(_home.z + sin(ang) * rad, -190.0, 190.0)
+	_target = TerrainMath.ground_pos(x, z)
+
+
+## Выстрел рядом: мирные убегают от стрелка, агрессивные — в тревогу/атаку.
+func alert_to_shot(from_pos: Vector3) -> void:
+	if state == State.DEAD or _photo_hold:
+		return
+	if _dist_xz(global_position, from_pos) > 70.0:
+		return
+	_threat_pos = from_pos
+	_threat_time = 3.0
+	if data != null and data.aggressive:
+		if state != State.ATTACK:
+			_enter_state(State.ALERT)
+	else:
+		_enter_state(State.FLEE)
+
+
+## Урон от оружия. Возвращает true, если животное только что погибло.
+func take_damage(amount: int) -> bool:
+	if state == State.DEAD or _photo_hold:
+		return false
+	health -= amount
+	_flash_time = 0.18
+	for m in _mats:
+		m.emission_energy_multiplier = 0.85
+	if is_instance_valid(_player):
+		_threat_pos = _player.global_position
+		_threat_time = 3.0
+	if health <= 0:
+		state = State.DEAD
+		_state_time = 0.0
+		_dead_time = 0.0
+		velocity = Vector3.ZERO
+		var added := GameState.add_item("meat", data.meat_amount)
+		if _voice != null and Sfx.enabled:
+			_voice.stream = Sfx.kill_stream
+			_voice.pitch_scale = randf_range(0.95, 1.05)
+			_voice.play()
+		died.emit(self, added)
+		return true
+	if _voice != null and Sfx.enabled:
+		_voice.stream = Sfx.hit_stream
+		_voice.play()
+	_enter_state(State.FLEE)
+	return false
+
+
+# ------------------------------------------------------------- анимация
+
+func _animate(delta: float, hspeed: float) -> void:
+	var speed_frac := 0.0
+	if data != null:
+		speed_frac = clampf(hspeed / maxf(data.speed, 0.01), 0.0, 1.0)
+	if hspeed > 0.2:
+		_walk_phase += delta * (3.0 + hspeed * 1.35)
+	var amp := 0.55 * speed_frac
+	var offsets := [0.0, PI, PI, 0.0] # FL, FR, HL, HR — диагональная поступь
+	for i in _legs.size():
+		_legs[i].rotation.x = sin(_walk_phase + offsets[i]) * amp
+	if _rig != null:
+		_rig.position.y = sin(_walk_phase * 2.0) * 0.03 * speed_frac
+		_rig.rotation.x = sin(_walk_phase * 2.0 + 0.6) * 0.02 * speed_frac
+
+	# Шея/голова по состояниям: еда — вниз, тревога — вверх, бег — вперёд.
+	var neck_t := -0.10
+	var head_t := 0.0
+	var ear_t := -0.10
+	match state:
+		State.GRAZE:
+			neck_t = -1.15
+			head_t = -0.50
+			ear_t = -0.05
+		State.WALK:
+			neck_t = -0.25
+			head_t = 0.05
+		State.ALERT:
+			neck_t = 0.22
+			head_t = 0.10
+			ear_t = -0.45
+		State.FLEE:
+			neck_t = -0.50
+			head_t = 0.15
+			ear_t = 0.50
+		State.ATTACK:
+			neck_t = -0.35
+			head_t = 0.10
+			ear_t = 0.30
+	var w_neck := 1.0 - exp(-delta * 3.5)
+	var w_head := 1.0 - exp(-delta * 4.5)
+	if _neck != null:
+		_neck.rotation.x = lerpf(_neck.rotation.x, neck_t, w_neck)
+	if _head != null:
+		_head.rotation.x = lerpf(_head.rotation.x, head_t, w_head)
+		if state == State.IDLE or state == State.GRAZE:
+			_head.rotation.y = sin(_now * 0.4) * 0.12
+		else:
+			_head.rotation.y = lerpf(_head.rotation.y, 0.0, w_head)
+
+	# Уши: спокойное подёргивание от времени до времени.
+	if _now >= _ear_flick_at:
+		_ear_flick_time = 0.16
+		_ear_flick_at = _now + _rng.randf_range(1.5, 5.0)
+	var flick := 0.0
+	if _ear_flick_time > 0.0:
+		_ear_flick_time -= delta
+		flick = sin(clampf(1.0 - _ear_flick_time / 0.16, 0.0, 1.0) * PI) * 0.6
+	if _ear_l != null:
+		_ear_l.rotation.x = lerpf(_ear_l.rotation.x, ear_t - flick, w_head)
+	if _ear_r != null:
+		_ear_r.rotation.x = lerpf(_ear_r.rotation.x, ear_t - flick * 0.7, w_head)
+
+	if _tail != null:
+		var wag_speed := 9.0 if state == State.FLEE else 2.5
+		var wag_amp := 0.5 if state == State.FLEE else 0.15
+		_tail.rotation.y = sin(_now * wag_speed) * wag_amp
+
+
+# ------------------------------------------- заглушка: олень из примитивов
+
+func _mat(color: Color, rough: float = 0.95) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = rough
+	m.emission_enabled = true
+	m.emission = Color(0.72, 0.14, 0.08)
+	m.emission_energy_multiplier = 0.0
+	_mats.append(m)
+	return m
+
+
+func _box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	return _part(parent, mesh, pos, mat, rot)
+
+
+func _cyl(parent: Node3D, r_top: float, r_bot: float, h: float, pos: Vector3, mat: Material, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = r_top
+	mesh.bottom_radius = r_bot
+	mesh.height = h
+	mesh.radial_segments = 10
+	return _part(parent, mesh, pos, mat, rot)
+
+
+func _sphere(parent: Node3D, r: float, pos: Vector3, mat: Material, scl: Vector3 = Vector3.ONE) -> MeshInstance3D:
+	var mesh := SphereMesh.new()
+	mesh.radius = r
+	mesh.height = r * 2.0
+	mesh.radial_segments = 12
+	mesh.rings = 8
+	var mi := _part(parent, mesh, pos, mat)
+	mi.scale = scl
+	return mi
+
+
+func _part(parent: Node3D, mesh: Mesh, pos: Vector3, mat: Material, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.position = pos
+	mi.rotation = rot
+	parent.add_child(mi)
+	return mi
+
+
+func _build_placeholder_deer() -> void:
+	var coat := _mat(Color(0.50, 0.38, 0.25))
+	var coat_dark := _mat(Color(0.41, 0.30, 0.20))
+	var face := _mat(Color(0.58, 0.45, 0.32))
+	var tan := _mat(Color(0.72, 0.60, 0.45))
+	var antler := _mat(Color(0.78, 0.70, 0.58), 0.8)
+	var dark := _mat(Color(0.16, 0.12, 0.09), 0.6)
+	var eye_mat := _mat(Color(0.07, 0.06, 0.05), 0.25)
+
+	_rig = Node3D.new()
+	_rig.name = "Rig_PLACEHOLDER_Deer"
+	add_child(_rig)
+
+	# Туловище (модель смотрит в -Z).
+	_box(_rig, Vector3(0.56, 0.60, 1.24), Vector3(0, 1.14, 0.02), coat)
+	_sphere(_rig, 0.34, Vector3(0, 1.12, -0.46), coat, Vector3(0.92, 1.0, 1.05))
+	_sphere(_rig, 0.33, Vector3(0, 1.16, 0.48), coat, Vector3(0.95, 1.05, 1.0))
+
+	# Шея и голова на пивотах.
+	_neck = Node3D.new()
+	_neck.name = "NeckPivot"
+	_neck.position = Vector3(0, 1.22, -0.52)
+	_rig.add_child(_neck)
+	_box(_neck, Vector3(0.24, 0.52, 0.30), Vector3(0, 0.14, -0.10), coat, Vector3(-0.35, 0, 0))
+
+	_head = Node3D.new()
+	_head.name = "HeadPivot"
+	_head.position = Vector3(0, 0.30, -0.30)
+	_neck.add_child(_head)
+	_box(_head, Vector3(0.28, 0.32, 0.40), Vector3(0, 0.03, -0.06), face)
+	_box(_head, Vector3(0.19, 0.19, 0.28), Vector3(0, -0.04, -0.34), tan)
+	_box(_head, Vector3(0.10, 0.07, 0.05), Vector3(0, -0.01, -0.49), dark)
+	_sphere(_head, 0.034, Vector3(-0.145, 0.09, -0.20), eye_mat)
+	_sphere(_head, 0.034, Vector3(0.145, 0.09, -0.20), eye_mat)
+
+	_ear_l = Node3D.new()
+	_ear_l.name = "EarPivotL"
+	_ear_l.position = Vector3(-0.19, 0.17, 0.03)
+	_ear_l.rotation.z = 0.55
+	_head.add_child(_ear_l)
+	_box(_ear_l, Vector3(0.09, 0.24, 0.05), Vector3(-0.05, 0.11, 0), tan)
+
+	_ear_r = Node3D.new()
+	_ear_r.name = "EarPivotR"
+	_ear_r.position = Vector3(0.19, 0.17, 0.03)
+	_ear_r.rotation.z = -0.55
+	_head.add_child(_ear_r)
+	_box(_ear_r, Vector3(0.09, 0.24, 0.05), Vector3(0.05, 0.11, 0), tan)
+
+	for side in [-1.0, 1.0]:
+		var base := Node3D.new()
+		base.name = "Antler"
+		base.position = Vector3(0.10 * side, 0.20, 0.05)
+		base.rotation = Vector3(-0.30, 0, -0.55 * side)
+		_head.add_child(base)
+		_cyl(base, 0.020, 0.026, 0.52, Vector3(0, 0.24, 0), antler)
+		_cyl(base, 0.008, 0.014, 0.20, Vector3(0, 0.16, -0.03), antler, Vector3(-0.8, 0, 0))
+		_cyl(base, 0.008, 0.014, 0.22, Vector3(0, 0.31, -0.03), antler, Vector3(-0.8, 0, 0))
+		_cyl(base, 0.007, 0.012, 0.18, Vector3(0, 0.43, -0.02), antler, Vector3(-0.7, 0, 0))
+
+	# Ноги на пивотах в плечах/тазу.
+	_legs.clear()
+	var leg_positions := [
+		Vector3(-0.19, 1.00, -0.42),
+		Vector3(0.19, 1.00, -0.42),
+		Vector3(-0.20, 1.02, 0.44),
+		Vector3(0.20, 1.02, 0.44),
+	]
+	for lp in leg_positions:
+		var pivot := Node3D.new()
+		pivot.name = "LegPivot"
+		pivot.position = lp
+		_rig.add_child(pivot)
+		_cyl(pivot, 0.075, 0.050, 1.0, Vector3(0, -0.50, 0), coat_dark)
+		_cyl(pivot, 0.050, 0.055, 0.10, Vector3(0, -0.98, -0.01), dark)
+		_legs.append(pivot)
+
+	_tail = Node3D.new()
+	_tail.name = "TailPivot"
+	_tail.position = Vector3(0, 1.30, 0.60)
+	_tail.rotation.x = 0.5
+	_rig.add_child(_tail)
+	_cyl(_tail, 0.015, 0.060, 0.30, Vector3(0, -0.12, 0.03), tan)
+
+	# Явная метка заглушки — убрать, когда ляжет настоящий .glb.
+	var label := Label3D.new()
+	label.name = "PlaceholderLabel"
+	label.text = "ЗАГЛУШКА · ОЛЕНЬ"
+	label.font_size = 80
+	label.pixel_size = 0.0035
+	label.modulate = Color(1.0, 0.82, 0.35)
+	label.outline_size = 10
+	label.outline_modulate = Color(0, 0, 0, 0.85)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.position = Vector3(0, 2.3, 0)
+	label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_rig.add_child(label)
+
+	_voice = AudioStreamPlayer3D.new()
+	_voice.name = "Voice"
+	_voice.position = Vector3(0, 1.3, 0)
+	_voice.max_distance = 55.0
+	_voice.volume_db = -5.0
+	add_child(_voice)

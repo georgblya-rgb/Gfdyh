@@ -1,0 +1,52 @@
+; Engine configuration file.
+; Охота 3D — Godot 4.x (GDScript). Рендер: Windows Forward+, Android Mobile.
+; Чёткость по умолчанию: MSAA без TAA/FXAA, 3D-скейл выставляет рантайм
+; (High = 1.0, родное разрешение), см. scripts/main.gd _apply_quality().
+
+config_version=5
+
+[application]
+
+config/name="Охота 3D"
+config/description="Охота от первого лица и развитие деревни"
+run/main_scene="res://scenes/main.tscn"
+config/features=PackedStringArray("4.3", "Forward Plus")
+config/icon="res://icon.svg"
+boot_splash/bg_color=Color(0.055, 0.078, 0.067, 1)
+
+[autoload]
+
+GameState="*res://scripts/game_state.gd"
+Sfx="*res://scripts/sfx.gd"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/size/resizable=true
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation="landscape"
+
+[layer_names]
+
+3d_physics/layer_1="Мир"
+3d_physics/layer_2="Игрок"
+3d_physics/layer_3="Животные"
+
+[physics]
+
+common/physics_ticks_per_second=60
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+renderer/rendering_method.mobile="mobile"
+textures/vram_compression/import_etc2_astc=true
+scaling_3d/scale=1.0
+scaling_3d/mode=1
+anti_aliasing/quality/msaa_3d=2
+anti_aliasing/quality/msaa_3d.mobile=1
+anti_aliasing/quality/screen_space_aa=0
+anti_aliasing/quality/use_taa=false
+lights_and_shadows/directional_shadow/size=2048
