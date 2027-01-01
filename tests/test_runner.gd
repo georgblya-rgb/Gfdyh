@@ -379,9 +379,18 @@ func _stage2_checks(main: Node) -> void:
 			var pv: PackedVector3Array = pa[Mesh.ARRAY_VERTEX]
 			var pn: PackedVector3Array = pa[Mesh.ARRAY_NORMAL]
 			var puv: PackedVector2Array = pa[Mesh.ARRAY_TEX_UV]
-			# get_mesh_arrays() примитивов неиндексирован: вершины идут треугольниками.
 			var yoff := 0.5 if prim is BoxMesh else 1.5
-			for vi in pv.size():
+			var order: Array[int] = []
+			var pidx := PackedInt32Array()
+			if pa[Mesh.ARRAY_INDEX] != null:
+				pidx = pa[Mesh.ARRAY_INDEX]
+			if pidx.is_empty():
+				for vi in pv.size():
+					order.append(vi)
+			else:
+				for ii in pidx:
+					order.append(ii)
+			for vi in order:
 				sv.append(pv[vi] + Vector3(0, yoff, 0))
 				sn.append(pn[vi])
 				suv.append(puv[vi])
@@ -390,7 +399,7 @@ func _stage2_checks(main: Node) -> void:
 		sarr[Mesh.ARRAY_TEX_UV] = suv
 		syn.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, sarr)
 		var split := village.call("_split_house_mesh", syn) as ArrayMesh
-		check(split != null and split.get_surface_count() == 2, "дома2: сплиттер делит меш на стены и крышу (синтетика, diag: split=%s sv=%d)" % [str(split.get_surface_count()) if split != null else "null", sv.size()])
+		check(split != null and split.get_surface_count() == 2, "дома2: сплиттер делит меш на стены и крышу (синтетика)")
 		if split != null and split.get_surface_count() == 2:
 			var m0 := split.surface_get_material(0) as StandardMaterial3D
 			var m1 := split.surface_get_material(1) as StandardMaterial3D

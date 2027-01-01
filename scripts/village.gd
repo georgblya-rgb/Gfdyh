@@ -373,10 +373,16 @@ func _split_house_mesh(am: ArrayMesh) -> ArrayMesh:
 		mn = mn.min(v)
 		mx = mx.max(v)
 	var roof_y := mn.y + (mx.y - mn.y) * 0.58
-	var buckets := [
-		{"v": PackedVector3Array(), "n": PackedVector3Array(), "uv": PackedVector2Array(), "c": PackedColorArray()},
-		{"v": PackedVector3Array(), "n": PackedVector3Array(), "uv": PackedVector2Array(), "c": PackedColorArray()},
-	]
+	# Бакеты держим отдельными переменными: Packed-массивы в словаре
+	# извлекаются КОПИЕЙ (copy-on-write) — append на копии потерялся бы.
+	var wall_v := PackedVector3Array()
+	var wall_n := PackedVector3Array()
+	var wall_uv := PackedVector2Array()
+	var wall_c := PackedColorArray()
+	var roof_v := PackedVector3Array()
+	var roof_n := PackedVector3Array()
+	var roof_uv := PackedVector2Array()
+	var roof_c := PackedColorArray()
 	var tri_n := (verts.size() / 3) if idxs.is_empty() else (idxs.size() / 3)
 	for t in tri_n:
 		var ids: Array[int] = []
@@ -385,29 +391,38 @@ func _split_house_mesh(am: ArrayMesh) -> ArrayMesh:
 		else:
 			ids = [idxs[t * 3], idxs[t * 3 + 1], idxs[t * 3 + 2]]
 		var cy := (verts[ids[0]].y + verts[ids[1]].y + verts[ids[2]].y) / 3.0
-		var b: Dictionary = buckets[1] if cy > roof_y else buckets[0]
 		for id in ids:
-			(b["v"] as PackedVector3Array).append(verts[id])
-			(b["n"] as PackedVector3Array).append(normals[id])
-			(b["uv"] as PackedVector2Array).append(uvs[id])
-			if not colors.is_empty():
-				(b["c"] as PackedColorArray).append(colors[id])
+			if cy > roof_y:
+				roof_v.append(verts[id])
+				roof_n.append(normals[id])
+				roof_uv.append(uvs[id])
+				if not colors.is_empty():
+					roof_c.append(colors[id])
+			else:
+				wall_v.append(verts[id])
+				wall_n.append(normals[id])
+				wall_uv.append(uvs[id])
+				if not colors.is_empty():
+					wall_c.append(colors[id])
 	var out := ArrayMesh.new()
 	var mats := [
 		_std(Color(0.95, 0.90, 0.85), 0.9, _tex("res://assets/textures/wood.png")),
 		_std(Color(0.96, 0.93, 0.90), 0.9, _tex("res://assets/textures/shingle.png")),
 	]
+	var bucket_vs := [wall_v, roof_v]
+	var bucket_ns := [wall_n, roof_n]
+	var bucket_uvs := [wall_uv, roof_uv]
+	var bucket_cs := [wall_c, roof_c]
 	for bi in 2:
-		var b: Dictionary = buckets[bi]
-		if (b["v"] as PackedVector3Array).is_empty():
+		if (bucket_vs[bi] as PackedVector3Array).is_empty():
 			continue
 		var arr: Array = []
 		arr.resize(Mesh.ARRAY_MAX)
-		arr[Mesh.ARRAY_VERTEX] = b["v"]
-		arr[Mesh.ARRAY_NORMAL] = b["n"]
-		arr[Mesh.ARRAY_TEX_UV] = b["uv"]
-		if not (b["c"] as PackedColorArray).is_empty():
-			arr[Mesh.ARRAY_COLOR] = b["c"]
+		arr[Mesh.ARRAY_VERTEX] = bucket_vs[bi]
+		arr[Mesh.ARRAY_NORMAL] = bucket_ns[bi]
+		arr[Mesh.ARRAY_TEX_UV] = bucket_uvs[bi]
+		if not (bucket_cs[bi] as PackedColorArray).is_empty():
+			arr[Mesh.ARRAY_COLOR] = bucket_cs[bi]
 		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 		out.surface_set_material(out.get_surface_count() - 1, mats[bi])
 	return out
