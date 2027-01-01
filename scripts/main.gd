@@ -22,6 +22,7 @@ var _player: Player
 var _weapon: WeaponController
 var _hud: GameHud
 var _animals: Array[Animal] = []
+var _in_herd_spawn: bool = false
 var _hero_deer: Animal
 var _car: Car
 var _forage: Forage
@@ -71,6 +72,8 @@ func _ready() -> void:
 	_player.yaw = 0.12
 	_player.pitch = -0.03
 	_player.look(Vector2.ZERO)
+	_player.footstep.connect(_on_player_footstep)
+	_player.died.connect(_on_player_died)
 
 	_weapon = WeaponController.new()
 	_weapon.name = "Weapon"
@@ -218,6 +221,10 @@ func _setup_input() -> void:
 	_add_key("help", KEY_H)
 	_add_key("sound_toggle", KEY_M)
 	_add_key("screenshot", KEY_F9)
+	_add_key("crouch", KEY_C)
+	_add_key("flashlight", KEY_T)
+	_add_key("reload", KEY_R)
+	_add_key("bigmap", KEY_N)
 
 
 func _input(event: InputEvent) -> void:
@@ -259,6 +266,15 @@ func _input(event: InputEvent) -> void:
 		_hud.toggle_help()
 	elif event.is_action_pressed("sound_toggle"):
 		_toggle_sound()
+	elif event.is_action_pressed("crouch"):
+		_player.toggle_crouch()
+	elif event.is_action_pressed("flashlight"):
+		_weapon.toggle_flashlight()
+	elif event.is_action_pressed("reload"):
+		_weapon.start_reload()
+	elif event.is_action_pressed("bigmap"):
+		if _hud.has_method("toggle_bigmap"):
+			_hud.call("toggle_bigmap")
 	# Перезахват мыши после потери фокуса (клик по экрану).
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -410,7 +426,11 @@ func _process(delta: float) -> void:
 		var wname := GameState.current_weapon
 		if _weapon != null and _weapon.data != null:
 			wname = _weapon.data.display_name
-		_hud.set_weapon(wname, GameState.get_ammo(GameState.current_weapon))
+		var mag_now := _weapon.get_magazine() if _weapon != null else 0
+		var ammo_text := "%d / %d" % [mag_now, GameState.get_ammo(GameState.current_weapon)]
+		if _weapon != null and _weapon.is_reloading():
+			ammo_text += " · перезарядка"
+		_hud.set_weapon(wname, ammo_text)
 		_hud.set_lock_hint(_state == UiState.PLAYING and not _hud.touch_mode \
 			and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and _screenshot_path == "")
 		_hud.set_hint(_current_hint())
@@ -702,7 +722,31 @@ func _on_no_ammo(weapon_name: String) -> void:
 
 func _on_look_delta(delta_rad: Vector2) -> void:
 	if _state == UiState.PLAYING and _player != null:
-		_player.look(delta_rad)
+		var sens := 1.0
+		var sv = GameState.get("mouse_sens")
+		if sv is float or sv is int:
+			sens = float(sv)
+		var aim_k := 0.0
+		if _weapon != null:
+			aim_k = _weapon.get_aim_factor()
+		_player.look(delta_rad * sens * lerpf(1.0, 0.45, aim_k))
+
+
+## Звук шага (Sfx.play_step добавит блок 5; здесь — безопасный вызов).
+func _on_player_footstep(sprint: bool) -> void:
+	if _state != UiState.PLAYING:
+		return
+	if Sfx.has_method("play_step"):
+		Sfx.call("play_step", sprint)
+
+
+## Смерть в машине: сначала выходим из машины (respawn внутри Player
+## телепортирует в лагерь уже после сигнала died), иначе машина
+## продолжит держать игрока у себя каждый physics-кадр.
+func _on_player_died() -> void:
+	if _car != null and _car.driving:
+		_car.exit_to_player()
+		_weapon.visible = true
 
 
 func _on_player_health(h: float, max_h: float) -> void:
@@ -751,6 +795,8 @@ func _spawn_animal(forced_key: String = "", forced_pos: Vector3 = Vector3.ZERO, 
 		spawn_pos = _find_spawn_pos()
 	var a := Animal.new()
 	a.name = "Animal_" + data.key
+	if randf() < 0.02:
+		a.golden = true ## редкий золотой зверь: x2 мяса, запись в журнал (блок 4)
 	a.setup(data, _player, spawn_pos)
 	add_child(a)
 	a.global_position = spawn_pos + Vector3(0, 0.3, 0)
@@ -759,6 +805,16 @@ func _spawn_animal(forced_key: String = "", forced_pos: Vector3 = Vector3.ZERO, 
 	if data.key == "deer" and (not is_instance_valid(_hero_deer)):
 		_hero_deer = a
 		a.rotation.y = 0.6
+	# Стада оленей: иногда рядом пасётся ещё 2-3 особи (блок 1).
+	if data.key == "deer" and not _in_herd_spawn and randf() < 0.4:
+		_in_herd_spawn = true
+		var n := randi_range(2, 3)
+		for i in n:
+			if _animals.size() >= ANIMAL_MAX:
+				break
+			var off := Vector3(randf_range(-6.0, 6.0), 0, randf_range(-6.0, 6.0))
+			_spawn_animal("deer", spawn_pos + off, true)
+		_in_herd_spawn = false
 	return a
 
 

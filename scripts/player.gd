@@ -6,6 +6,8 @@ extends CharacterBody3D
 
 signal health_changed(health: float, max_health: float)
 signal died
+## Шаг сделан (для звуков шагов в main/Sfx). sprint — бежит ли.
+signal footstep(sprint: bool)
 
 const SPEED := 9.0
 const RUN_MULT := 1.7
@@ -16,6 +18,8 @@ const REGEN_DELAY := 4.0
 const RESPAWN_XZ := Vector2(0.0, 30.0)
 const MOUSE_SENS := 0.0022
 const PITCH_LIMIT := 1.4
+const CROUCH_EYE := 1.02
+const CROUCH_SPEED := 0.55
 
 var health: float = MAX_HEALTH
 ## Замораживает движение и обзор (меню, посадка в машину в будущем).
@@ -29,6 +33,18 @@ var _now: float = 0.0
 var _last_damage_at: float = -999.0
 var _touch_move := Vector2.ZERO ## (strafe, forward), ставит HUD
 var _touch_sprint: bool = false
+
+## Присед (C / сенсорная кнопка): ниже глаз, медленнее, тише — звери
+## замечают слабее (см. Animal._sense_update).
+var crouching: bool = false
+var _crouch_latch: bool = false
+## Уровень шума 0..1 для слуха животных: стоит 0, шаг ~0.5, бег 1, присед x0.35.
+var noise_level: float = 0.0
+var sprinting_now: bool = false
+var _cap: CapsuleShape3D
+var _body_cs: CollisionShape3D
+var _prev_pos := Vector3.ZERO
+var _stride_acc: float = 0.0
 
 
 func _ready() -> void:
@@ -44,6 +60,9 @@ func _ready() -> void:
 		cs.shape = cap
 		cs.position = Vector3(0, 0.9, 0)
 		add_child(cs)
+		_cap = cap
+		_body_cs = cs
+	_prev_pos = global_position
 	if not has_node("CameraPivot"):
 		var p := Node3D.new()
 		p.name = "CameraPivot"
@@ -77,8 +96,11 @@ func _physics_process(delta: float) -> void:
 		move = _touch_move
 	if move.length() > 1.0:
 		move = move.normalized()
-	var sprint := Input.is_action_pressed("run") or _touch_sprint
+	var sprint := (Input.is_action_pressed("run") or _touch_sprint) and not crouching
+	sprinting_now = sprint
 	var speed := SPEED * (RUN_MULT if sprint else 1.0)
+	if crouching:
+		speed *= CROUCH_SPEED
 
 	var fwd := -global_transform.basis.z
 	fwd.y = 0.0
@@ -94,8 +116,52 @@ func _physics_process(delta: float) -> void:
 			velocity.y = -0.5
 	else:
 		velocity.y -= 9.8 * delta
+	var before_pos := global_position
 	move_and_slide()
 	global_position = TerrainMath.clamp_to_map(global_position)
+	_update_posture(delta)
+	_update_noise_and_steps(before_pos)
+
+
+## Плавный присед: глаз и капсула ниже/короче.
+func _update_posture(delta: float) -> void:
+	crouching = _crouch_latch
+	var k := 1.0 - exp(-delta * 10.0)
+	var eye_target := CROUCH_EYE if crouching else EYE_HEIGHT
+	if pivot != null:
+		pivot.position.y = lerpf(pivot.position.y, eye_target, k)
+	if _cap != null and _body_cs != null:
+		var h_target := 1.25 if crouching else 1.8
+		_cap.height = lerpf(_cap.height, h_target, k)
+		_body_cs.position.y = _cap.height * 0.5
+
+
+## Шум для слуха зверей + шаги по пройденной дистанции.
+func _update_noise_and_steps(before_pos: Vector3) -> void:
+	var moved := Vector2(global_position.x - before_pos.x, global_position.z - before_pos.z).length()
+	var hspeed := Vector2(velocity.x, velocity.z).length()
+	var target := 0.0
+	if moved > 0.001 and is_on_floor():
+		target = 1.0 if sprinting_now else 0.5
+		if crouching:
+			target *= 0.35
+	noise_level = lerpf(noise_level, target, 0.35)
+	_stride_acc += moved
+	var stride := 3.4 if sprinting_now else (1.7 if crouching else 2.5)
+	if _stride_acc >= stride and hspeed > 0.4:
+		_stride_acc = 0.0
+		footstep.emit(sprinting_now)
+	_prev_pos = global_position
+
+
+## Переключить присед (клавиша C ставит main, сенсор — кнопка HUD).
+func toggle_crouch() -> void:
+	set_crouch(not _crouch_latch)
+
+
+## Установить присед явно (сенсорная кнопка-тумблер HUD).
+func set_crouch(v: bool) -> void:
+	_crouch_latch = v
 
 
 func _input(event: InputEvent) -> void:

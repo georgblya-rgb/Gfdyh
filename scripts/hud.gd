@@ -63,7 +63,7 @@ var _joystick: Joystick
 var _touch_buttons: Array[Button] = []
 var _look_id: int = -1
 var _cache_weapon_name: String = ""
-var _cache_ammo: int = -1
+var _cache_ammo_text: String = ""
 var _minimap: Minimap
 
 
@@ -311,13 +311,14 @@ func set_stock(used_count: int, cap: int) -> void:
 		_stock_label.text = s
 
 
-func set_weapon(weapon_name: String, ammo_count: int) -> void:
+## ammo_text: "в магазине / запас" (блок 3: магазин+перезарядка).
+func set_weapon(weapon_name: String, ammo_text: String) -> void:
 	if weapon_name != _cache_weapon_name:
 		_cache_weapon_name = weapon_name
 		_weapon_name_label.text = weapon_name
-	if ammo_count != _cache_ammo:
-		_cache_ammo = ammo_count
-		_ammo_label.text = str(ammo_count)
+	if ammo_text != _cache_ammo_text:
+		_cache_ammo_text = ammo_text
+		_ammo_label.text = ammo_text
 
 
 func set_hint(text: String) -> void:

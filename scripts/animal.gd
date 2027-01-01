@@ -29,6 +29,16 @@ var _dead_time: float = 0.0
 var _now: float = 0.0
 var _threat_pos := Vector3.ZERO
 var _threat_time: float = 0.0
+## --- блок 1 (ночь): чувства, ранение, атака с телеграфом
+var _suspicion: float = 0.0 ## 0..1: зрение/слух/запах копят подозрение
+var _leg_slow_time: float = 0.0 ## раненые ноги: скорость x0.6 на 3 с
+var _attack_phase: int = 0 ## 0 — телеграф, 1 — рывок/удар, 2 — откат
+var _attack_timer: float = 0.0
+var _charge_dir := Vector3.ZERO
+var _charge_hit_done: bool = false
+var _blood_acc: float = 0.0
+var _prev_pos := Vector3.ZERO
+var golden: bool = false ## редкий золотой зверь (ставит main до setup)
 var _ear_flick_at: float = 2.0
 var _ear_flick_time: float = 0.0
 var _photo_hold: bool = false
@@ -78,9 +88,58 @@ func setup(p_data: AnimalData, player: Node3D, home_center: Vector3) -> void:
 			cs.position = Vector3(0, 0.95, 0)
 	cs.shape = cap
 	add_child(cs)
+	_add_zone_shapes()
 	_build_model_dispatch()
+	_prev_pos = _home
 	add_to_group("animals")
 	_enter_state(State.GRAZE)
+
+
+## Зоны попадания: порядок детей 0=Body, 1=Head, 2=Legs — weapon.gd
+## читает индекс формы из результата raycast (см. get_hit_zone_name).
+func _add_zone_shapes() -> void:
+	var head := CollisionShape3D.new()
+	head.name = "Head"
+	var hs := SphereShape3D.new()
+	var legs := CollisionShape3D.new()
+	legs.name = "Legs"
+	var ls := BoxShape3D.new()
+	match data.key:
+		"rabbit":
+			hs.radius = 0.16
+			head.position = Vector3(0, 0.52, -0.28)
+			ls.size = Vector3(0.30, 0.35, 0.45)
+			legs.position = Vector3(0, 0.18, 0)
+		"boar":
+			hs.radius = 0.30
+			head.position = Vector3(0, 0.95, -0.85)
+			ls.size = Vector3(0.70, 0.60, 1.10)
+			legs.position = Vector3(0, 0.30, 0)
+		"bear":
+			hs.radius = 0.36
+			head.position = Vector3(0, 1.45, -0.95)
+			ls.size = Vector3(0.85, 0.70, 1.30)
+			legs.position = Vector3(0, 0.35, 0)
+		_:
+			hs.radius = 0.27
+			head.position = Vector3(0, 1.55, -0.80)
+			ls.size = Vector3(0.55, 0.70, 1.00)
+			legs.position = Vector3(0, 0.35, 0)
+	head.shape = hs
+	legs.shape = ls
+	add_child(head)
+	add_child(legs)
+
+
+## Зона по индексу CollisionShape3D из raycast-результата оружия.
+func get_hit_zone_name(shape_idx: int) -> String:
+	match clampi(shape_idx, 0, 2):
+		1:
+			return "head"
+		2:
+			return "legs"
+		_:
+			return "body"
 
 
 func set_photo_hold(value: bool) -> void:
@@ -106,6 +165,13 @@ func _enter_state(s: State) -> void:
 			_state_duration = 30.0
 		State.DEAD:
 			_state_duration = 0.0
+	if s == State.ATTACK:
+		_attack_phase = 0
+		_attack_timer = _telegraph_time()
+		_charge_hit_done = false
+		_charge_dir = Vector3.ZERO
+	if s == State.FLEE:
+		_alert_neighbors()
 	_play_state_animation()
 
 
@@ -136,11 +202,16 @@ func _physics_process(delta: float) -> void:
 	var dist := to_player.length()
 	var threat_pos := _threat_pos if _threat_time > 0.0 else player_pos
 
-	# Заметил игрока -> короткая тревога, затем бегство/атака.
+	# Чувства -> подозрение -> тревога -> бегство/атака.
+	_sense_update(player_pos, to_player, dist, delta)
 	if state != State.ALERT and state != State.FLEE and state != State.ATTACK:
-		if dist < data.reaction_distance:
+		if _suspicion >= 1.0:
 			_threat_pos = player_pos
 			_threat_time = 3.0
+			_enter_state(State.ATTACK if data.aggressive else State.FLEE)
+		elif _suspicion > 0.35:
+			_threat_pos = player_pos
+			_threat_time = maxf(_threat_time, 1.5)
 			_enter_state(State.ALERT)
 
 	var desired := Vector3.ZERO
@@ -155,7 +226,7 @@ func _physics_process(delta: float) -> void:
 		State.ALERT:
 			_face(to_player, delta, 8.0)
 			if _state_time >= _state_duration:
-				if dist < data.reaction_distance * 1.6:
+				if dist < data.reaction_distance * 1.6 or _suspicion > 0.65:
 					_enter_state(State.ATTACK if data.aggressive else State.FLEE)
 				else:
 					_enter_state(State.WALK)
@@ -171,12 +242,10 @@ func _physics_process(delta: float) -> void:
 			if _state_time > 1.4 and dist > data.reaction_distance * 2.4 and _threat_time <= 0.0:
 				_enter_state(State.WALK)
 		State.ATTACK:
-			desired = _steer(player_pos, data.speed * 0.92)
-			if dist < 1.7 and is_instance_valid(_player) and _player.has_method("take_damage"):
-				_player.call("take_damage", data.contact_damage * delta)
-			if dist > data.reaction_distance * 3.0:
-				_enter_state(State.WALK)
+			desired = _attack_update(player_pos, dist, delta)
 
+	_leg_slow_time = maxf(0.0, _leg_slow_time - delta)
+	desired *= _speed_factor()
 	var accel := 1.0 - exp(-delta * 4.0)
 	velocity.x = lerpf(velocity.x, desired.x, accel)
 	velocity.z = lerpf(velocity.z, desired.z, accel)
@@ -187,6 +256,7 @@ func _physics_process(delta: float) -> void:
 		velocity.y -= 9.8 * delta
 	move_and_slide()
 	global_position = TerrainMath.clamp_to_map(global_position, 6.0)
+	_blood_moved()
 
 	var hspeed := Vector2(velocity.x, velocity.z).length()
 	if hspeed > 0.25:
@@ -246,11 +316,20 @@ func alert_to_shot(from_pos: Vector3) -> void:
 		_enter_state(State.FLEE)
 
 
-## Урон от оружия. Возвращает true, если животное только что погибло.
-func take_damage(amount: int) -> bool:
+## Урон от оружия (zone: head/legs/body из weapon.gd; по умолчанию body —
+## так дёргают тесты и бот). Возвращает true, если животное только что погибло.
+func take_damage(amount: int, zone: String = "body") -> bool:
 	if state == State.DEAD or _photo_hold:
 		return false
-	health -= amount
+	var dmg := amount
+	match zone:
+		"head":
+			dmg = int(round(float(amount) * (1.5 if data.key == "boar" or data.key == "bear" else 2.0)))
+		"legs":
+			dmg = maxi(1, int(round(float(amount) * 0.5)))
+			_leg_slow_time = 3.0
+	health -= dmg
+	_drop_blood(true)
 	_flash_time = 0.18
 	for m in _mats:
 		m.emission_energy_multiplier = 0.85
@@ -263,7 +342,7 @@ func take_damage(amount: int) -> bool:
 		_dead_time = 0.0
 		velocity = Vector3.ZERO
 		_play_state_animation()
-		var added := GameState.add_item("meat", data.meat_amount)
+		var added := GameState.add_item("meat", data.meat_amount * (2 if golden else 1))
 		if _voice != null and Sfx.enabled:
 			_voice.stream = Sfx.kill_stream
 			_voice.pitch_scale = randf_range(0.95, 1.05)
@@ -277,11 +356,212 @@ func take_damage(amount: int) -> bool:
 	return false
 
 
+## --- блок 1: чувства, атака, ранение, стадо ---
+
+## Чувства зверя: зрение (конус+дистанция, присед режет), слух (шум игрока),
+## запах по ветру (WIND_DIR — куда дует ветер). Копит _suspicion 0..1.
+func _sense_update(player_pos: Vector3, to_player: Vector3, dist: float, delta: float) -> void:
+	var pressure := 0.0
+	var crouch := false
+	var noise := 0.0
+	if is_instance_valid(_player):
+		var cv = _player.get("crouching")
+		if cv is bool:
+			crouch = cv
+		var nv = _player.get("noise_level")
+		if nv is float or nv is int:
+			noise = float(nv)
+	var react := data.reaction_distance
+	# Зрение: спереди замечает быстрее; периферия слабая, но не нулевая.
+	var vis_range := react * 1.5 * (0.55 if crouch else 1.0)
+	if dist < vis_range and dist > 0.01:
+		var fwd := -global_transform.basis.z
+		fwd.y = 0.0
+		fwd = fwd.normalized()
+		var dot := fwd.dot(to_player.normalized())
+		var cone := clampf((dot - 0.05) / 0.75, 0.12, 1.0)
+		pressure = maxf(pressure, (1.0 - dist / vis_range) * (0.35 + 0.75 * cone))
+	# Слух: бег слышно за ~35 м, присед почти нет.
+	var hear_range := 5.0 + noise * 30.0
+	if noise > 0.03 and dist < hear_range:
+		pressure = maxf(pressure, (1.0 - dist / hear_range) * noise * 1.15)
+	# Запах: если ветер несёт запах игрока на зверя (игрок с подветренной стороны).
+	var smell_range := react * 1.15 * (0.65 if crouch else 1.0)
+	if dist < smell_range and dist > 0.01:
+		var from_player := (-to_player).normalized()
+		var fp := Vector2(from_player.x, from_player.z)
+		if fp.dot(TerrainMath.WIND_DIR) > 0.35:
+			pressure = maxf(pressure, (1.0 - dist / smell_range) * 0.8)
+	if pressure > 0.0:
+		_suspicion = clampf(_suspicion + pressure * delta * 1.6, 0.0, 1.0)
+	else:
+		_suspicion = clampf(_suspicion - delta * 0.22, 0.0, 1.0)
+
+
+func _speed_factor() -> float:
+	if _leg_slow_time > 0.0:
+		return 0.6
+	if data != null and health < data.health:
+		return 0.88 ## раненое тело бежит медленнее
+	return 1.0
+
+
+func _telegraph_time() -> float:
+	if data == null:
+		return 0.0
+	match data.key:
+		"boar":
+			return 0.75
+		"bear":
+			return 0.9
+		_:
+			return 0.0
+
+
+## Атака по фазам. Кабан: топчет (телеграф) -> рывок по прямой (увернуться
+## можно вбок) -> откат. Медведь: дыбы (телеграф) -> удар с разлёта -> откат.
+func _attack_update(player_pos: Vector3, dist: float, delta: float) -> Vector3:
+	_attack_timer -= delta
+	var to_p := player_pos - global_position
+	to_p.y = 0.0
+	match data.key:
+		"boar":
+			if _attack_phase == 0:
+				_face(to_p, delta, 10.0)
+				if _attack_timer <= 0.0:
+					_attack_phase = 1
+					_attack_timer = 1.1
+					_charge_hit_done = false
+					_charge_dir = to_p.normalized() if to_p.length() > 0.01 else -global_transform.basis.z
+				return Vector3.ZERO
+			if _attack_phase == 1:
+				if dist < 1.7 and not _charge_hit_done and is_instance_valid(_player) and _player.has_method("take_damage"):
+					_charge_hit_done = true
+					_player.call("take_damage", data.contact_damage * 1.5)
+				if _attack_timer <= 0.0:
+					_attack_phase = 2
+					_attack_timer = 1.2
+				return _charge_dir * data.speed * 2.1
+			if _attack_timer <= 0.0:
+				if dist > data.reaction_distance * 2.5:
+					_enter_state(State.WALK)
+					return Vector3.ZERO
+				_attack_phase = 0
+				_attack_timer = _telegraph_time()
+			return _steer(player_pos, data.speed * 0.55)
+		"bear":
+			if _attack_phase == 0:
+				_face(to_p, delta, 8.0)
+				if _attack_timer <= 0.0:
+					_attack_phase = 1
+					_attack_timer = 0.45
+					_charge_hit_done = false
+					_charge_dir = to_p.normalized() if to_p.length() > 0.01 else -global_transform.basis.z
+				return Vector3.ZERO
+			if _attack_phase == 1:
+				if dist < 2.3 and not _charge_hit_done and is_instance_valid(_player) and _player.has_method("take_damage"):
+					_charge_hit_done = true
+					_player.call("take_damage", data.contact_damage)
+				if _attack_timer <= 0.0:
+					_attack_phase = 2
+					_attack_timer = 1.4
+				return _charge_dir * data.speed * 1.9
+			if _attack_timer <= 0.0:
+				if dist > data.reaction_distance * 2.5:
+					_enter_state(State.WALK)
+					return Vector3.ZERO
+				_attack_phase = 0
+				_attack_timer = _telegraph_time()
+			return _steer(player_pos, data.speed * 0.5)
+		_:
+			if dist < 1.7 and is_instance_valid(_player) and _player.has_method("take_damage"):
+				_player.call("take_damage", data.contact_damage * delta)
+			if dist > data.reaction_distance * 3.0:
+				_enter_state(State.WALK)
+				return Vector3.ZERO
+			return _steer(player_pos, data.speed * 0.92)
+
+
+## След крови раненого зверя: капля каждые ~1.4 м, тускнеет за ~50 с.
+func _blood_moved() -> void:
+	var d := Vector2(global_position.x - _prev_pos.x, global_position.z - _prev_pos.z).length()
+	_prev_pos = global_position
+	if data == null or health >= data.health or state == State.DEAD:
+		_blood_acc = 0.0
+		return
+	_blood_acc += d
+	if _blood_acc >= 1.4:
+		_blood_acc = 0.0
+		_drop_blood()
+
+
+func _drop_blood(force: bool = false) -> void:
+	if state == State.DEAD or data == null or health >= data.health:
+		return
+	var parent := get_parent()
+	if parent == null:
+		return
+	if not force and _blood_acc < 0.0:
+		return
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.38, 0.03, 0.03, 0.85)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.roughness = 0.6
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.16
+	mesh.height = 0.32
+	mesh.radial_segments = 8
+	mesh.rings = 4
+	var mi := MeshInstance3D.new()
+	mi.name = "BloodDrop"
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.scale = Vector3(randf_range(0.8, 1.5), 0.12, randf_range(0.8, 1.5))
+	var gx := global_position.x + randf_range(-0.3, 0.3)
+	var gz := global_position.z + randf_range(-0.3, 0.3)
+	parent.add_child(mi)
+	mi.position = Vector3(gx, TerrainMath.height_at(gx, gz) + 0.03, gz)
+	mi.rotation.y = randf() * TAU
+	var tw := mi.create_tween()
+	tw.tween_property(mat, "albedo_color:a", 0.0, 50.0)
+	tw.tween_callback(mi.queue_free)
+
+
+## Сосед убежал — спокойный зверь рядом делает то же (стадо/стая).
+func alert_to_flee(from_pos: Vector3) -> void:
+	if state == State.DEAD or _photo_hold:
+		return
+	if state == State.FLEE or state == State.ATTACK:
+		return
+	_threat_pos = from_pos
+	_threat_time = 3.0
+	_suspicion = 1.0
+	_enter_state(State.FLEE)
+
+
+func _alert_neighbors() -> void:
+	for a in get_tree().get_nodes_in_group("animals"):
+		if a == self or not is_instance_valid(a):
+			continue
+		if a.has_method("alert_to_flee") and _dist_xz(global_position, (a as Node3D).global_position) < 16.0:
+			a.call("alert_to_flee", _threat_pos)
+
+
+## Редкий золотой зверь: тёплый отлив шерсти (механика золота — в main/журнале).
+func _apply_golden_tint() -> void:
+	for m in _mats:
+		if m != null:
+			m.albedo_color = m.albedo_color.lerp(Color(1.0, 0.8, 0.3), 0.55)
+			m.metallic = 0.55
+
+
 # ------------------------------------------------------------- анимация
 
 func _animate(delta: float, hspeed: float) -> void:
 	if _external:
-		return # анимациями управляет AnimationPlayer настоящего .glb
+		_sync_external_anim(delta, hspeed)
+		return
 	var speed_frac := 0.0
 	if data != null:
 		speed_frac = clampf(hspeed / maxf(data.speed, 0.01), 0.0, 1.0)
@@ -294,6 +574,14 @@ func _animate(delta: float, hspeed: float) -> void:
 	if _rig != null:
 		_rig.position.y = sin(_walk_phase * 2.0) * 0.03 * speed_frac
 		_rig.rotation.x = sin(_walk_phase * 2.0 + 0.6) * 0.02 * speed_frac
+	# Телеграфы атаки: кабан топчет землю, медведь встаёт на дыбы.
+	if state == State.ATTACK and _attack_phase == 0 and data != null:
+		if data.key == "boar" and _legs.size() >= 2:
+			var paw := sin(_now * 16.0) * 0.5
+			_legs[0].rotation.x = paw
+			_legs[1].rotation.x = -paw
+		if data.key == "bear" and _rig != null:
+			_rig.rotation.x = lerpf(_rig.rotation.x, -0.55, 1.0 - exp(-delta * 6.0))
 
 	# Шея/голова по состояниям: еда — вниз, тревога — вверх, бег — вперёд.
 	var neck_t := -0.10
@@ -365,6 +653,21 @@ func _build_model_dispatch() -> void:
 			_build_placeholder_bear()
 		_:
 			_build_placeholder_deer()
+	if golden:
+		_apply_golden_tint()
+
+
+## Настоящая модель: клипы крутит AnimationPlayer с кроссфейдом 0.25 с
+## (см. _play_state_animation), здесь — скорость шагов под фактическую
+## скорость тела, чтобы ноги не скользили. AnimationTree не используем:
+## без известного рига он хрупок (решение в DECISIONS.md).
+func _sync_external_anim(delta: float, hspeed: float) -> void:
+	if _anim_player == null or _anim_player.current_animation == "":
+		return
+	var target := 1.0
+	if state == State.WALK or state == State.FLEE or state == State.ATTACK:
+		target = clampf(hspeed / maxf(data.speed * 0.8, 0.1), 0.6, 1.7)
+	_anim_player.speed_scale = lerpf(_anim_player.speed_scale, target, 1.0 - exp(-delta * 4.0))
 
 
 func _find_anim_player(node: Node) -> AnimationPlayer:
@@ -427,7 +730,7 @@ func _play_state_animation() -> void:
 			keywords = ["death", "die", "dead"]
 	var anim_name := _find_animation(keywords)
 	if anim_name != "" and _anim_player.current_animation != anim_name:
-		_anim_player.play(anim_name)
+		_anim_player.play(anim_name, 0.25)
 
 
 func _add_voice_and_label(text: String, label_y: float) -> void:

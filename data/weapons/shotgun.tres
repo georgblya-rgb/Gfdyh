@@ -15,3 +15,5 @@ price = 650
 ammo_price = 7
 ammo_pack = 10
 start_ammo = 0
+mag_size = 6
+reload_time = 2.4

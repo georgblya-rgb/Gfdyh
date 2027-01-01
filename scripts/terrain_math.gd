@@ -11,6 +11,9 @@ const CAMP_CENTER := Vector2(0.0, 30.0)
 ## Завод (ln.pos из старого кода) и склад — ровные площадки под здания.
 const FACTORY_POS := Vector2(-14.0, -84.0)
 const WAREHOUSE_POS := Vector2(15.0, -68.0)
+## Куда дует ветер (единичный вектор в XZ, |v| = 1): запах игрока сносится
+## по ветру — звери чуют игрока с подветренной стороны (Animal._sense_update).
+const WIND_DIR := Vector2(0.8, 0.6)
 
 ## Тропинка от лагеря (0, 30) к деревне (0, -55): лёгкое виляние по z.
 static func path_x(z: float) -> float:

@@ -18,6 +18,11 @@ extends Resource
 @export var ammo_price: int = 4
 ## Патронов в пачке.
 @export var ammo_pack: int = 12
+## Патронов в магазине (ночная доработка, блок 3). Старые .tres без этих
+## полей подхватят значения по умолчанию — поэтому .tres тоже обновлены.
+@export var mag_size: int = 12
+## Время перезарядки, с.
+@export var reload_time: float = 1.6
 @export var start_ammo: int = 30
 
 ## Запасной вариант, если .tres не загрузился (см. weapon.gd).
@@ -36,9 +41,11 @@ static func create_default(p_key: String) -> WeaponData:
 			d.ammo_price = 7
 			d.ammo_pack = 10
 			d.start_ammo = 0
+			d.mag_size = 6
+			d.reload_time = 2.4
 		"sniper":
 			d.key = "sniper"
-			d.display_name = "Снайперка"
+			d.display_name = "Снайпер"
 			d.damage = 5
 			d.range_m = 340.0
 			d.fire_interval = 1.1
@@ -48,6 +55,8 @@ static func create_default(p_key: String) -> WeaponData:
 			d.ammo_price = 18
 			d.ammo_pack = 6
 			d.start_ammo = 0
+			d.mag_size = 5
+			d.reload_time = 2.6
 		_: # rifle
 			d.key = "rifle"
 			d.display_name = "Винтовка"
@@ -60,4 +69,6 @@ static func create_default(p_key: String) -> WeaponData:
 			d.ammo_price = 4
 			d.ammo_pack = 12
 			d.start_ammo = 30
+			d.mag_size = 12
+			d.reload_time = 1.6
 	return d
