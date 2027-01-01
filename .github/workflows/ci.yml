@@ -478,15 +478,25 @@ jobs:
       - name: Install APK, launch, 60s, capture screen + logcat + boot.log
         run: |
           set -o pipefail
-          adb install -r build/android-x86/Ohota3D-x86.apk 2>&1 | tail -n 3
+          set +e
+          adb install -r build/android-x86/Ohota3D-x86.apk > install.log 2>&1
+          echo "install_rc=$?"
+          cat install.log
+          grep -q "Success" install.log || echo "::error::adb install failed: $(tail -n 3 install.log | tr '\n' ' ')"
+          adb shell pm list packages ru.hunt3d.village || true
           adb shell monkey -p ru.hunt3d.village -c android.intent.category.LAUNCHER 1 || true
           sleep 60
           adb shell pidof ru.hunt3d.village > pid.txt || echo "NOT_RUNNING" > pid.txt
           cat pid.txt
           adb exec-out screencap -p > emulator-screen.png || true
-          adb shell cat /sdcard/Android/data/ru.hunt3d.village/files/boot.log > boot.log || true
+          : > boot.log
+          adb shell cat /sdcard/Android/data/ru.hunt3d.village/files/boot.log > boot.log 2>/dev/null || true
+          if [ ! -s boot.log ]; then
+            adb exec-out run-as ru.hunt3d.village cat /sdcard/Android/data/ru.hunt3d.village/files/boot.log > boot.log 2>/dev/null || true
+          fi
           adb logcat -d > logcat.txt || true
           echo "--- boot.log ---"; cat boot.log || true
+          echo "--- logcat BOOT lines ---"; grep "BOOT:" logcat.txt | head -n 20 || true
 
       - name: Fail if app crashed or never reached menu
         if: always()
@@ -495,16 +505,21 @@ jobs:
           fail=0
           echo "== pid:"; cat pid.txt 2>/dev/null || echo MISSING
           grep -q NOT_RUNNING pid.txt 2>/dev/null && { echo "::error::process not running after 60s"; fail=1; }
-          if [ -f boot.log ]; then
+          menu_ok=0
+          if [ -s boot.log ]; then
             echo "== boot.log:"; cat boot.log
-            grep -q MENU_OK boot.log || { echo "::error::MENU_OK not in boot.log - app did not reach menu"; fail=1; }
+            grep -q MENU_OK boot.log && menu_ok=1
           else
-            echo "::error::boot.log missing - app never wrote it (crashed very early?)"; fail=1
+            echo "::warning::boot.log empty/missing - falling back to logcat BOOT lines"
           fi
           if [ -f logcat.txt ]; then
+            echo "== logcat BOOT lines:"
+            grep "BOOT:" logcat.txt | head -n 20 || true
+            grep -q "BOOT: MENU_OK" logcat.txt && menu_ok=1
             hits=$(grep -E "FATAL EXCEPTION|signal 11|SIGSEGV|SIGABRT|SCRIPT ERROR|OutOfMemoryError|lowmemorykiller.*ru.hunt3d" logcat.txt | head -n 10 || true)
             if [ -n "$hits" ]; then echo "::error::fatal lines in logcat:"; echo "$hits"; fail=1; fi
           fi
+          if [ "$menu_ok" != 1 ]; then echo "::error::MENU_OK not seen (boot.log nor logcat) - app did not reach menu"; fail=1; fi
           if [ "$fail" = 1 ]; then exit 1; fi
           echo "emulator boot OK"
 
