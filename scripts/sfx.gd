@@ -20,11 +20,30 @@ var ui_stream: AudioStreamWAV
 var _players: Array[AudioStreamPlayer] = []
 var _idx: int = 0
 
+## --- блок 5: категории громкости и лупы окружения
+var step_stream_a: AudioStreamWAV
+var step_stream_b: AudioStreamWAV
+var bark_stream: AudioStreamWAV
+var reload_stream: AudioStreamWAV
+var chirp_stream: AudioStreamWAV
+var rain_loop: AudioStreamWAV
+var wind_loop: AudioStreamWAV
+var music_loop: AudioStreamWAV
+var engine_loop: AudioStreamWAV
+var _sfx_bus: int = -1
+var _music_bus: int = -1
+var _rain_player: AudioStreamPlayer
+var _wind_player: AudioStreamPlayer
+var _music_player: AudioStreamPlayer
+var _time: float = 0.0
+var _bird_t: float = 7.0
+
 
 func _ready() -> void:
+	_ensure_buses()
 	for i in 10:
 		var p := AudioStreamPlayer.new()
-		p.bus = "Master"
+		p.bus = "SfxBus"
 		add_child(p)
 		_players.append(p)
 	shot_rifle = _make_shot(11.0, 0.25, 130.0, 0.85)
@@ -36,6 +55,19 @@ func _ready() -> void:
 	buy_stream = _make_tone(660.0, 990.0, 0.18, 0.45, false)
 	hurt_stream = _make_tone(160.0, 65.0, 0.28, 0.55, true)
 	ui_stream = _make_tone(1200.0, 900.0, 0.06, 0.35, false)
+	step_stream_a = _make_step(0.25)
+	step_stream_b = _make_step(0.4)
+	bark_stream = _make_bark()
+	reload_stream = _make_reload()
+	chirp_stream = _make_tone(2400.0, 3200.0, 0.16, 0.25, false)
+	rain_loop = _make_noise_loop(2.0, 0.35, 0.5)
+	wind_loop = _make_wind_loop()
+	music_loop = _make_music_loop()
+	engine_loop = _make_engine_loop()
+	_rain_player = _make_loop_player(rain_loop, "SfxBus", -40.0)
+	_wind_player = _make_loop_player(wind_loop, "SfxBus", -26.0)
+	_music_player = _make_loop_player(music_loop, "MusicBus", -40.0)
+	_wind_player.play()
 
 
 func set_enabled(value: bool) -> void:
@@ -43,6 +75,96 @@ func set_enabled(value: bool) -> void:
 	if not enabled:
 		for p in _players:
 			p.stop()
+		if _music_player != null:
+			_music_player.stop()
+		if _wind_player != null:
+			_wind_player.stop()
+		if _rain_player != null:
+			_rain_player.stop()
+	elif _wind_player != null and not _wind_player.playing:
+		_wind_player.play()
+
+
+## Шины Master/SfxBus/MusicBus создаются кодом (в проекте только Master).
+func _ensure_buses() -> void:
+	_sfx_bus = AudioServer.get_bus_index("SfxBus")
+	if _sfx_bus < 0:
+		var i := AudioServer.bus_count
+		AudioServer.add_bus(i)
+		AudioServer.set_bus_name(i, "SfxBus")
+		AudioServer.set_bus_send(i, "Master")
+		_sfx_bus = i
+	_music_bus = AudioServer.get_bus_index("MusicBus")
+	if _music_bus < 0:
+		var j := AudioServer.bus_count
+		AudioServer.add_bus(j)
+		AudioServer.set_bus_name(j, "MusicBus")
+		AudioServer.set_bus_send(j, "Master")
+		_music_bus = j
+
+
+## Раздельная громкость (0..1 линейно) из настроек/GameState.
+func set_volumes(master: float, sfx: float, music: float) -> void:
+	_apply_bus(0, master)
+	_apply_bus(_sfx_bus, sfx)
+	_apply_bus(_music_bus, music)
+
+
+func _apply_bus(idx: int, v: float) -> void:
+	if idx < 0:
+		return
+	AudioServer.set_bus_mute(idx, v <= 0.001)
+	if v > 0.001:
+		AudioServer.set_bus_volume_db(idx, linear_to_db(maxf(v, 0.0001)))
+
+
+func _make_loop_player(stream: AudioStreamWAV, bus_name: String, vol_db: float) -> AudioStreamPlayer:
+	var p := AudioStreamPlayer.new()
+	p.stream = stream
+	p.bus = bus_name
+	p.volume_db = vol_db
+	add_child(p)
+	return p
+
+
+## Дождь: плавный вход/выход лупа (зовёт main из погоды).
+func set_rain(on: bool) -> void:
+	if _rain_player == null or not enabled:
+		return
+	var target := -13.0 if on else -45.0
+	if on and not _rain_player.playing:
+		_rain_player.play()
+	var tw := create_tween()
+	tw.tween_property(_rain_player, "volume_db", target, 0.9)
+	if not on:
+		tw.tween_callback(_rain_player.stop)
+
+
+## Музыка меню (луп): вкл/выкл из main по состоянию START/PAUSED.
+func set_music(on: bool) -> void:
+	if _music_player == null:
+		return
+	if on and enabled and not _music_player.playing:
+		_music_player.volume_db = -17.0
+		_music_player.play()
+	elif not on and _music_player.playing:
+		_music_player.stop()
+
+
+func _process(delta: float) -> void:
+	_time += delta
+	# Ветер: медленные порывы громкости.
+	if _wind_player != null and _wind_player.playing:
+		var gust := 0.5 + 0.28 * sin(_time * 0.11) + 0.22 * sin(_time * 0.043 + 1.7)
+		_wind_player.volume_db = lerpf(-30.0, -19.0, clampf(gust, 0.0, 1.0))
+	# Дневные птицы: изредка щебет, только днём и только когда звук включён.
+	if enabled:
+		_bird_t -= delta
+		if _bird_t <= 0.0:
+			_bird_t = randf_range(6.0, 18.0)
+			var phase := GameState.day_clock / GameState.DAY_LENGTH
+			if sin(phase * TAU) > 0.3:
+				play(chirp_stream, -27.0, randf_range(0.9, 1.25))
 
 
 func play(stream: AudioStreamWAV, volume_db: float = -8.0, pitch: float = 1.0) -> void:
@@ -90,13 +212,32 @@ func play_ui() -> void:
 	play(ui_stream, -14.0)
 
 
+## Шаги игрока (сигнал Player.footstep через main): бег громче.
+func play_step(sprint: bool) -> void:
+	var st := step_stream_a if randf() < 0.5 else step_stream_b
+	play(st, -11.0 if sprint else -17.0, randf_range(0.94, 1.06))
+
+
+## Лай собаки (Dog нашла раненую добычу).
+func play_bark() -> void:
+	play(bark_stream, -6.0, randf_range(0.95, 1.08))
+
+
+## Щелчки перезарядки (Weapon.start_reload/start).
+func play_reload() -> void:
+	play(reload_stream, -10.0, 1.0)
+
+
 # -------------------------------------------------------------- синтез
 
-func _wav(samples: PackedFloat32Array) -> AudioStreamWAV:
+func _wav(samples: PackedFloat32Array, loop: bool = false) -> AudioStreamWAV:
 	var w := AudioStreamWAV.new()
 	w.format = AudioStreamWAV.FORMAT_16_BITS
 	w.mix_rate = RATE
 	w.stereo = false
+	if loop:
+		w.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		w.loop_end = samples.size()
 	var bytes := PackedByteArray()
 	bytes.resize(samples.size() * 2)
 	for i in samples.size():
@@ -169,4 +310,128 @@ func _make_sell() -> AudioStreamWAV:
 		var local_t := t if t < 0.11 else t - 0.11
 		var env := exp(-local_t * 14.0)
 		samples[i] = clampf(sin(TAU * freq * t) * 0.45 * env, -1.0, 1.0)
+	return _wav(samples)
+
+
+# ------------------------------------------------- блок 5: шаги/лай/лупы
+
+## Бесшовный зацикливатель: хвост кроссфейдится с головой.
+func _loopify(samples: PackedFloat32Array, fade_sec: float = 0.25) -> PackedFloat32Array:
+	var fade := mini(int(RATE * fade_sec), samples.size() / 2)
+	for i in fade:
+		var k := float(i) / float(maxi(1, fade))
+		var tail_idx := samples.size() - fade + i
+		samples[tail_idx] = lerpf(samples[tail_idx], samples[i], k)
+	return samples
+
+
+func _make_noise_loop(dur: float, smooth: float, gain: float) -> AudioStreamWAV:
+	var n := int(RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(n)
+	var lp := 0.0
+	for i in n:
+		var noise := randf() * 2.0 - 1.0
+		lp += smooth * (noise - lp)
+		samples[i] = clampf(lp * gain * 1.6, -1.0, 1.0)
+	return _wav(_loopify(samples), true)
+
+
+func _make_wind_loop() -> AudioStreamWAV:
+	var dur := 4.0
+	var n := int(RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(n)
+	var lp := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		var noise := randf() * 2.0 - 1.0
+		lp += 0.05 * (noise - lp)
+		var lfo := 0.55 + 0.45 * sin(TAU * t / dur * 2.0) # целая цикличная волна
+		samples[i] = clampf(lp * 2.4 * lfo, -1.0, 1.0)
+	return _wav(_loopify(samples), true)
+
+
+func _make_music_loop() -> AudioStreamWAV:
+	## Тихий падовый луп меню: Am-F-C-G, по 2 с на аккорд, стык в нуле.
+	var dur := 8.0
+	var n := int(RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(n)
+	var roots := [110.0, 87.31, 130.81, 98.0]
+	for i in n:
+		var t := float(i) / RATE
+		var seg := int(t / 2.0) % 4
+		var frac := fmod(t, 2.0) / 2.0
+		var env := pow(sin(PI * frac), 1.5)
+		var root: float = roots[seg]
+		var v := sin(TAU * root * t) + 0.6 * sin(TAU * root * 1.5 * t) + 0.35 * sin(TAU * root * 2.0 * t)
+		samples[i] = clampf(v * 0.16 * env, -1.0, 1.0)
+	return _wav(samples, true)
+
+
+func _make_engine_loop() -> AudioStreamWAV:
+	## Гул мотора: пила 55 Гц (22 целых цикла за 0.4 с — бесшовно) + саб.
+	var dur := 0.4
+	var n := int(RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(n)
+	for i in n:
+		var t := float(i) / RATE
+		var cyc := fmod(TAU * 55.0 * t, TAU) / TAU
+		var saw := cyc * 2.0 - 1.0
+		var lp := sin(TAU * 55.0 * t) * 0.6 + sin(TAU * 110.0 * t) * 0.25
+		samples[i] = clampf((saw * 0.35 + lp) * 0.5, -1.0, 1.0)
+	return _wav(samples, true)
+
+
+func _make_step(smooth: float) -> AudioStreamWAV:
+	var dur := 0.1
+	var n := int(RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(n)
+	var lp := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		var noise := randf() * 2.0 - 1.0
+		lp += smooth * (noise - lp)
+		var env := exp(-t * 42.0)
+		samples[i] = clampf((lp * 0.8 + sin(TAU * 85.0 * t) * 0.5) * env, -1.0, 1.0)
+	return _wav(samples)
+
+
+func _make_bark() -> AudioStreamWAV:
+	var dur := 0.5
+	var n := int(RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(n)
+	for i in n:
+		var t := float(i) / RATE
+		var gate := 0.0
+		if t < 0.14:
+			gate = exp(-t * 30.0)
+		elif t > 0.2 and t < 0.36:
+			gate = exp(-(t - 0.2) * 30.0)
+		var freq := lerpf(320.0, 150.0, clampf(t / 0.14, 0.0, 1.0))
+		var cyc := fmod(TAU * freq * t, TAU) / TAU
+		samples[i] = clampf((cyc * 2.0 - 1.0) * 0.55 * gate + sin(TAU * freq * 0.5 * t) * 0.3 * gate, -1.0, 1.0)
+	return _wav(samples)
+
+
+func _make_reload() -> AudioStreamWAV:
+	var dur := 0.42
+	var n := int(RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(n)
+	var lp := 0.0
+	for i in n:
+		var t := float(i) / RATE
+		var noise := randf() * 2.0 - 1.0
+		lp += 0.6 * (noise - lp)
+		var v := 0.0
+		for hit_t in [0.02, 0.17, 0.31]:
+			if t >= hit_t:
+				v += lp * exp(-(t - hit_t) * 55.0) * (0.7 if hit_t < 0.3 else 0.35)
+		v += sin(TAU * 2300.0 * t) * 0.12 * exp(-maxf(0.0, t - 0.31) * 60.0) if t > 0.31 else 0.0
+		samples[i] = clampf(v, -1.0, 1.0)
 	return _wav(samples)

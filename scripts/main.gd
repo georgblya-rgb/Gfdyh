@@ -240,6 +240,7 @@ func _setup_input() -> void:
 	_add_key("flashlight", KEY_T)
 	_add_key("reload", KEY_R)
 	_add_key("bigmap", KEY_N)
+	_add_key("headlights", KEY_L)
 
 
 func _input(event: InputEvent) -> void:

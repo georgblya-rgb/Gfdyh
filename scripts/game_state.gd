@@ -115,6 +115,12 @@ var tutorial_done: bool = false
 ## Настройки (живут в том же сейве, чтобы не плодить файлы).
 var quality_mode: String = "auto" ## auto | low | medium | high
 var sound_enabled: bool = true
+## --- блок 5: настройки под себя (хранятся в settings сейва)
+var mouse_sens: float = 1.0 ## множитель чувствительности обзора 0.4..2.0
+var vol_master: float = 1.0 ## громкости шин 0..1 линейно
+var vol_sfx: float = 0.9
+var vol_music: float = 0.5
+var touch_btn_scale: float = 1.0 ## размер сенсорных кнопок 0.8..1.35
 ## Временно глушит запись сейва (офлайн-симуляция на тысячи секунд).
 var suppress_saves: bool = false
 
@@ -147,6 +153,11 @@ func _reset_defaults() -> void:
 	saved_at_unix = int(Time.get_unix_time_from_system())
 	quality_mode = "auto"
 	sound_enabled = true
+	mouse_sens = 1.0
+	vol_master = 1.0
+	vol_sfx = 0.9
+	vol_music = 0.5
+	touch_btn_scale = 1.0
 	# Блок 4: прогрессию сброс стирает полностью
 	hunter_level = 1
 	hunter_xp = 0
@@ -231,6 +242,11 @@ func load_save() -> void:
 		var q: Variant = raw_settings.get("quality_mode", "auto")
 		quality_mode = q if (q is String and ["auto", "low", "medium", "high"].has(q)) else "auto"
 		sound_enabled = raw_settings.get("sound_enabled", true) == true
+		mouse_sens = _settings_float(raw_settings.get("mouse_sens", 1.0), 1.0, 0.4, 2.0)
+		vol_master = _settings_float(raw_settings.get("vol_master", 1.0), 1.0, 0.0, 1.0)
+		vol_sfx = _settings_float(raw_settings.get("vol_sfx", 0.9), 0.9, 0.0, 1.0)
+		vol_music = _settings_float(raw_settings.get("vol_music", 0.5), 0.5, 0.0, 1.0)
+		touch_btn_scale = _settings_float(raw_settings.get("touch_btn_scale", 1.0), 1.0, 0.8, 1.35)
 	# Блок 4 (миграция v1->v2): отсутствующие поля остаются дефолтными.
 	hunter_level = maxi(1, _to_nonneg(d.get("hunter_level", 1), 1))
 	hunter_xp = _to_nonneg(d.get("hunter_xp", 0), 0)
@@ -300,6 +316,11 @@ func save() -> void:
 		"settings": {
 			"quality_mode": quality_mode,
 			"sound_enabled": sound_enabled,
+			"mouse_sens": mouse_sens,
+			"vol_master": vol_master,
+			"vol_sfx": vol_sfx,
+			"vol_music": vol_music,
+			"touch_btn_scale": touch_btn_scale,
 		},
 	}
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
@@ -316,6 +337,13 @@ func reset_save() -> void:
 	money_changed.emit(money)
 	stock_changed.emit()
 	ammo_changed.emit()
+
+
+## Настройка-float из сейва: неверный тип -> дефолт, значение клампится.
+func _settings_float(v: Variant, def: float, lo: float, hi: float) -> float:
+	if v is float or v is int:
+		return clampf(float(v), lo, hi)
+	return def
 
 
 func _to_nonneg(v: Variant, def: int) -> int:

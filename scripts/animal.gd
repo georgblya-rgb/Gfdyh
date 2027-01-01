@@ -697,6 +697,7 @@ func _build_external(path: String) -> bool:
 	_voice.name = "Voice"
 	_voice.position = Vector3(0, 1.2, 0)
 	_voice.max_distance = 55.0
+	_voice.bus = "SfxBus"
 	_voice.volume_db = -5.0
 	add_child(_voice)
 	return true
@@ -751,6 +752,7 @@ func _add_voice_and_label(text: String, label_y: float) -> void:
 	_voice.name = "Voice"
 	_voice.position = Vector3(0, 1.0, 0)
 	_voice.max_distance = 55.0
+	_voice.bus = "SfxBus"
 	_voice.volume_db = -5.0
 	add_child(_voice)
 
@@ -1033,5 +1035,6 @@ func _build_placeholder_deer() -> void:
 	_voice.name = "Voice"
 	_voice.position = Vector3(0, 1.3, 0)
 	_voice.max_distance = 55.0
+	_voice.bus = "SfxBus"
 	_voice.volume_db = -5.0
 	add_child(_voice)
