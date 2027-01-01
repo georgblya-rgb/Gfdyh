@@ -143,6 +143,11 @@ var vol_master: float = 1.0 ## громкости шин 0..1 линейно
 var vol_sfx: float = 0.9
 var vol_music: float = 0.5
 var touch_btn_scale: float = 1.0 ## размер сенсорных кнопок 0.8..1.35
+var touch_opacity: float = 1.0 ## прозрачность сенсорных кнопок 0.4..1.0
+var touch_lefty: bool = false ## левша: джойстик справа, кнопки огня слева
+var touch_layout: Dictionary = {} ## имя кнопки -> [dx, dy] сдвиг от раскладки (перетаскивание в настройках)
+var waypoint_xz := Vector2.ZERO ## путевая метка большой карты (x, z)
+var has_waypoint: bool = false
 ## Временно глушит запись сейва (офлайн-симуляция на тысячи секунд).
 var suppress_saves: bool = false
 
@@ -194,6 +199,11 @@ func _reset_defaults() -> void:
 	vol_sfx = 0.9
 	vol_music = 0.5
 	touch_btn_scale = 1.0
+	touch_opacity = 1.0
+	touch_lefty = false
+	touch_layout = {}
+	waypoint_xz = Vector2.ZERO
+	has_waypoint = false
 	# Блок 4: прогрессию сброс стирает полностью
 	hunter_level = 1
 	hunter_xp = 0
@@ -288,6 +298,15 @@ func load_save() -> void:
 		vol_sfx = _settings_float(raw_settings.get("vol_sfx", 0.9), 0.9, 0.0, 1.0)
 		vol_music = _settings_float(raw_settings.get("vol_music", 0.5), 0.5, 0.0, 1.0)
 		touch_btn_scale = _settings_float(raw_settings.get("touch_btn_scale", 1.0), 1.0, 0.8, 1.35)
+		touch_opacity = _settings_float(raw_settings.get("touch_opacity", 1.0), 1.0, 0.4, 1.0)
+		touch_lefty = raw_settings.get("touch_lefty", false) == true
+		touch_layout = {}
+		var raw_layout: Variant = raw_settings.get("touch_layout", {})
+		if raw_layout is Dictionary:
+			for k in raw_layout.keys():
+				var v: Variant = raw_layout[k]
+				if v is Array and v.size() == 2:
+					touch_layout[String(k)] = [float(v[0]), float(v[1])]
 		perf_overlay_on = raw_settings.get("perf_overlay", false) == true
 	# Блок 4 (миграция v1->v2): отсутствующие поля остаются дефолтными.
 	hunter_level = maxi(1, _to_nonneg(d.get("hunter_level", 1), 1))
@@ -295,6 +314,10 @@ func load_save() -> void:
 	factory_level = clampi(_to_nonneg(d.get("factory_level", 0), 0), 0, 2)
 	has_dog = d.get("has_dog", false) == true
 	tutorial_done = d.get("tutorial_done", false) == true
+	var raw_wp: Variant = d.get("waypoint", null)
+	if raw_wp is Array and raw_wp.size() == 2:
+		waypoint_xz = Vector2(float(raw_wp[0]), float(raw_wp[1]))
+		has_waypoint = true
 	car_stock = _empty_stock()
 	var raw_car: Variant = d.get("car_stock", {})
 	if raw_car is Dictionary:
@@ -369,6 +392,7 @@ func save() -> void:
 		"orders": orders,
 		"orders_day": orders_day,
 		"tutorial_done": tutorial_done,
+		"waypoint": [waypoint_xz.x, waypoint_xz.y] if has_waypoint else null,
 		"car_stock": car_stock,
 		"stats": stats,
 		"quest_stage": quest_stage,
@@ -383,6 +407,9 @@ func save() -> void:
 			"vol_sfx": vol_sfx,
 			"vol_music": vol_music,
 			"touch_btn_scale": touch_btn_scale,
+			"touch_opacity": touch_opacity,
+			"touch_lefty": touch_lefty,
+			"touch_layout": touch_layout,
 		},
 	}
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)

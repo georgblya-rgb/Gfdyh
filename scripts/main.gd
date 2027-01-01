@@ -99,6 +99,7 @@ var _blind_node: Node3D = null
 var _blind_pos := Vector3.ZERO
 var _blind_fwd := Vector3.FORWARD
 var _screenshot_preset: String = ""
+var _shot_idx: int = -1 ## Точки съёмки эталона: по кругу refA/refB/refC.
 var _animal_cache: Dictionary = {}
 var _offline_report: String = ""
 var _boot_layer: CanvasLayer = null
@@ -281,6 +282,10 @@ func _ready() -> void:
 		if _hud._joystick != null:
 			_hud._joystick.enabled = not open)
 	_hud.look_delta.connect(_on_look_delta)
+	_hud.reload_requested.connect(func() -> void:
+		if _state == UiState.PLAYING and _weapon != null:
+			_weapon.start_reload())
+	_hud.screenshot_points_requested.connect(_shot_point_requested)
 
 	_shop_ui = ShopVillageUI.new()
 	_shop_ui.name = "ShopVillageUI"
@@ -344,6 +349,10 @@ func _ready() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_FOCUS_OUT \
 			or what == NOTIFICATION_APPLICATION_PAUSED:
+		# Сворачивание: все сенсорные касания сбрасываем, чтобы после
+		# возврата не висели залипшие джойстик/огонь (этап 1 задания).
+		if _hud != null:
+			_hud.reset_touches()
 		GameState.save()
 
 
@@ -449,7 +458,7 @@ func _input(event: InputEvent) -> void:
 	elif event.is_action_pressed("crouch"):
 		_player.toggle_crouch()
 	elif event.is_action_pressed("flashlight"):
-		_weapon.toggle_flashlight()
+		_hud.set_flash_on(_weapon.toggle_flashlight())
 	elif event.is_action_pressed("reload"):
 		_weapon.start_reload()
 	elif event.is_action_pressed("place_bait"):
@@ -932,6 +941,7 @@ func _process(delta: float) -> void:
 		else:
 			_hud.set_hint(_current_hint())
 	_update_harvest(delta)
+	_update_touch_hud()
 	_update_trace_pools(delta)
 	_quest_t -= delta
 	if _quest_t <= 0.0:
@@ -970,7 +980,7 @@ func _update_minimap() -> void:
 		var dp := _dog.get_found_pos()
 		if is_finite(dp.x):
 			points.append({"kind": "dog_target", "pos": dp})
-	_hud.set_minimap(_player.global_position, points, _screenshot_path == "")
+	_hud.set_minimap(_player.global_position, points, _screenshot_path == "", _player.yaw)
 
 
 ## Снимок метрик кадра для оверлея/пролёта (этап 2).
@@ -1053,11 +1063,11 @@ func _current_hint() -> String:
 		return ""
 	var touch := _hud != null and _hud.touch_mode
 	if _car != null and _car.driving:
-		return "Джойстик — ехать • «Машина» — выйти" if touch else "F — выйти • WASD — ехать"
+		return "Джойстик — ехать · кнопка «Выйти из машины»" if touch else "F — выйти • WASD — ехать"
 	if GameState.has_car and _car != null and _dist_xz(_player.global_position, _car.global_position) < 5.0:
-		return "Нажмите «Машина», чтобы сесть" if touch else "F — сесть в машину"
+		return "Нажмите «Действие: машина»" if touch else "F — сесть в машину"
 	if _dist_xz(_player.global_position, Vector3(0.0, 0.0, -55.0)) < 7.0:
-		return "Нажмите «Магазин»" if touch else "B — открыть магазин"
+		return "Нажмите «Действие: магазин»" if touch else "B — открыть магазин"
 	if _time - _play_started_at < 15.0:
 		if touch:
 			return "Джойстик — движение · свайп справа — обзор · «Огонь» — выстрел"
@@ -1086,7 +1096,7 @@ func _update_tutorial(delta: float) -> void:
 				_tut_timer = 120.0
 				_hud.toast("Мясо в рюкзаке! Несите в магазин — жёлтая точка на карте, клавиша B", 4.0)
 		1:
-			_hud.set_hint("Магазин у дороги: подойдите и нажмите B / «Магазин», продайте мясо за деньги")
+			_hud.set_hint("Магазин у дороги: подойдите и нажмите B / «Действие: магазин», продайте мясо за деньги")
 			if _tut_timer <= 0.0 or GameState.money >= 80.0:
 				_tut_stage = 2
 				_tut_timer = 120.0
@@ -1560,6 +1570,31 @@ func _complete_harvest(animal: Animal) -> void:
 		GameState.stats["giant_killed"] = 1
 		GameState.save()
 		_check_quests()
+
+
+## Каждый кадр: контекстная кнопка «Действие», кольцо перезарядки,
+## подсветка приседа (этап 1 задания: вместо постоянных Магазин/Дом/Машина).
+func _update_touch_hud() -> void:
+	if _hud == null:
+		return
+	if _weapon != null:
+		_hud.set_reload_frac(_weapon.reload_frac())
+	if _player == null:
+		return
+	_hud.set_crouch_on(_player.crouching)
+	var kind := ""
+	var text := ""
+	if _state == UiState.PLAYING:
+		if _car != null and _car.driving:
+			kind = "car"
+			text = "Выйти из машины"
+		elif _car != null and GameState.has_car and _dist_xz(_player.global_position, _car.global_position) < 5.0:
+			kind = "car"
+			text = "Действие: машина"
+		elif _player.global_position.distance_to(Vector3(0.0, 0.0, -55.0)) < 9.0:
+			kind = "shop"
+			text = "Действие: магазин"
+	_hud.set_action_context(kind, text)
 
 
 func _update_harvest(delta: float) -> void:
@@ -2083,6 +2118,31 @@ func _start_screenshot_mode() -> void:
 	_run_screenshot()
 
 
+## Кнопка «Точки съёмки А/Б/В» (этап 1): телепорт в точку эталона,
+## PNG в user://shots/, превью на весь экран для снимка телефоном.
+func _shot_point_requested() -> void:
+	if _state == UiState.PAUSED:
+		_resume_game()
+	if _state != UiState.PLAYING or _player == null:
+		return
+	var names := ["refA", "refB", "refC"]
+	_shot_idx = (_shot_idx + 1) % names.size()
+	var pname: String = names[_shot_idx]
+	_apply_cam_preset(pname)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	if img == null or img.is_empty():
+		_hud.toast("Скриншот не удался")
+		return
+	DirAccess.make_dir_recursive_absolute("user://shots")
+	var path := "user://shots/ref_%s.png" % pname
+	img.save_png(path)
+	_hud.show_shot_preview(ImageTexture.create_from_image(img),
+		"Точка %s · %s\nСделайте снимок экрана телефона кнопками — это кадр для сравнения" % [pname.to_upper(), path])
+
+
 func _apply_cam_preset(preset: String) -> void:
 	var hero := _hero_animal()
 	match preset:
@@ -2118,6 +2178,24 @@ func _apply_cam_preset(preset: String) -> void:
 		"village":
 			_player.global_position = TerrainMath.ground_pos(0.0, -38.0, 0.6)
 			_player.yaw = 0.15
+			_player.pitch = -0.02
+			if hero != null:
+				hero.set_photo_hold(true)
+		"refA": # точка A эталона: лагерь, взгляд через участок на север
+			_player.global_position = TerrainMath.ground_pos(0.0, 30.0, 0.3)
+			_player.yaw = 0.12
+			_player.pitch = -0.03
+			if hero != null:
+				hero.set_photo_hold(true)
+		"refB": # точка B: восток участка, взгляд на запад (дом/олень)
+			_player.global_position = TerrainMath.ground_pos(20.0, 2.0, 0.3)
+			_player.yaw = PI * 0.5
+			_player.pitch = -0.04
+			if hero != null:
+				hero.set_photo_hold(true)
+		"refC": # точка C: южнее дома эталона, взгляд на север
+			_player.global_position = TerrainMath.ground_pos(-8.0, 12.0, 0.3)
+			_player.yaw = 0.05
 			_player.pitch = -0.02
 			if hero != null:
 				hero.set_photo_hold(true)

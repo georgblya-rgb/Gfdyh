@@ -57,6 +57,242 @@ func _fresh(money: int = 0) -> void:
 
 # ------------------------------------------------------------------ юнит-тесты
 
+## Этап 1 задания (ohota3d_zadanie.pdf стр. 5,7): камера-джойстик,
+## мультитач, раскладка кнопок, большая карта, перезарядка + защитные
+## правки Sfx из лесенки-2 (loop_end, стоп перед сменой потока, inert).
+func _stage1_checks(main: Node) -> void:
+	print("-- этап 1: управление/интерфейс + Sfx --")
+	# Движение от камеры (только yaw).
+	check(Player.stick_to_world(Vector2(0, 1), 0.0).distance_to(Vector2(0, -1)) < 0.001, "камера: yaw=0 вперёд = -Z")
+	check(Player.stick_to_world(Vector2(1, 0), 0.0).distance_to(Vector2(1, 0)) < 0.001, "камера: yaw=0 вправо = +X")
+	check(Player.stick_to_world(Vector2(0, 1), PI * 0.5).distance_to(Vector2(-1, 0)) < 0.001, "камера: yaw=90 вперёд = -X")
+	check(Player.stick_to_world(Vector2(0, 1), PI).distance_to(Vector2(0, 1)) < 0.001, "камера: yaw=180 вперёд = +Z")
+	check(absf(Player.stick_to_world(Vector2(0.7, 0.7), 0.9).length() - Vector2(0.7, 0.7).length()) < 0.001, "камера: длина вектора сохраняется")
+	# Sfx: loop_end у всех лупов внутри буфера данных.
+	for lp in [Sfx.rain_loop, Sfx.wind_loop, Sfx.music_loop, Sfx.engine_loop]:
+		var w := lp as AudioStreamWAV
+		check(w != null and w.loop_mode == AudioStreamWAV.LOOP_FORWARD and w.loop_end >= 0 and w.loop_end < w.data.size() / 2, "sfx: loop_end лупа в пределах буфера")
+	# Sfx: play() меняет поток у играющего плеера пула, set_enabled останавливает всё.
+	Sfx.set_enabled(true)
+	Sfx.set("_idx", 0)
+	Sfx.play(Sfx.music_loop, -8.0, 1.0)
+	await get_tree().process_frame
+	var players: Array = Sfx.get("_players")
+	var p0: AudioStreamPlayer = players[0] as AudioStreamPlayer
+	check(p0 != null and p0.stream == Sfx.music_loop, "sfx: плеер пула получил длинный луп")
+	Sfx.set("_idx", 0)
+	Sfx.play(Sfx.ui_stream, -8.0, 1.0)
+	check(p0.stream == Sfx.ui_stream, "sfx: смена потока у играющего плеера применена без краша")
+	Sfx.set_enabled(false)
+	await get_tree().process_frame
+	var wind_p: AudioStreamPlayer = Sfx.get("_wind_player") as AudioStreamPlayer
+	check(not p0.playing and (wind_p == null or not wind_p.playing), "sfx: set_enabled(false) остановил пул и ветер")
+	Sfx.set_enabled(true)
+	await get_tree().process_frame
+	check(wind_p != null and wind_p.playing, "sfx: set_enabled(true) вернул ветер")
+	# Sfx inert: при audio=false свежий экземпляр не создаёт плееров вовсе.
+	var cfg_text := FileAccess.get_file_as_string("res://features.cfg")
+	var cf := FileAccess.open("res://features.cfg", FileAccess.WRITE)
+	cf.store_string("[features]\npbr=true\nterrain_noise=true\nglow=true\nvolumetric=true\nlight_shafts=true\nambient_particles=true\nblood_burst=true\ncolor_moods=true\nanimal_models=true\naudio=false\nrung=0\n")
+	cf.close()
+	FeatureFlags.apply_all()
+	var s2 = load("res://scripts/sfx.gd").new()
+	add_child(s2)
+	var p2: Array = s2.get("_players")
+	check(p2.is_empty() and s2.get("_wind_player") == null, "sfx inert: при audio=false ни плееров, ни лупов")
+	remove_child(s2)
+	s2.free()
+	var cf2 := FileAccess.open("res://features.cfg", FileAccess.WRITE)
+	cf2.store_string(cfg_text)
+	cf2.close()
+	FeatureFlags.apply_all()
+	check(FeatureFlags.audio, "sfx inert: features.cfg восстановлен после теста")
+	# HUD: фиксированный джойстик.
+	var hud = main.get("_hud")
+	check(hud != null, "hud: есть в main")
+	if hud == null:
+		return
+	hud.set("touch_mode", true)
+	hud.call("hide_menus")
+	hud.call("apply_touch_layout")
+	await get_tree().process_frame
+	var joy = hud.get("_joystick")
+	check(joy != null, "hud: джойстик создан")
+	if joy != null:
+		var jc: Vector2 = joy.get("size") * 0.5
+		var t1 := InputEventScreenTouch.new()
+		t1.pressed = true
+		t1.index = 3
+		t1.position = jc + Vector2(30, -40)
+		joy.call("_gui_input", t1)
+		var v1: Vector2 = joy.get("value")
+		check(v1.y > 0.3 and absf(v1.x) > 0.1, "джойстик: вверх = вперёд (%s)" % str(v1))
+		var d1 := InputEventScreenDrag.new()
+		d1.index = 3
+		d1.position = jc + Vector2(900, 0)
+		joy.call("_gui_input", d1)
+		var v2: Vector2 = joy.get("value")
+		check(v2.length() <= 1.001 and v2.x > 0.9, "джойстик: ручка упирается в круг, центр не уезжает")
+		var t1r := InputEventScreenTouch.new()
+		t1r.pressed = false
+		t1r.index = 3
+		t1r.position = d1.position
+		joy.call("_gui_input", t1r)
+		check((joy.get("value") as Vector2) == Vector2.ZERO, "джойстик: отпускание сбрасывает значение")
+		var t2 := InputEventScreenTouch.new()
+		t2.pressed = true
+		t2.index = 4
+		t2.position = jc + Vector2(3, 0)
+		joy.call("_gui_input", t2)
+		check((joy.get("value") as Vector2) == Vector2.ZERO, "джойстик: мёртвая зона у центра")
+		var t2r := InputEventScreenTouch.new()
+		t2r.pressed = false
+		t2r.index = 4
+		t2r.position = t2.position
+		joy.call("_gui_input", t2r)
+	# Мультитач: обзор, огонь+обзор тем же пальцем, общий сброс.
+	var look_sum := [0.0]
+	hud.connect("look_delta", func(d: Vector2) -> void: look_sum[0] += d.x)
+	var vp := hud.get_viewport().get_visible_rect().size
+	var tp := InputEventScreenTouch.new()
+	tp.pressed = true
+	tp.index = 7
+	tp.position = vp * 0.5
+	hud.call("_input", tp)
+	check(hud.get("_look_id") == 7, "мультитач: палец обзора захвачен")
+	var td := InputEventScreenDrag.new()
+	td.index = 7
+	td.position = tp.position + Vector2(60, 0)
+	td.relative = Vector2(60, 0)
+	hud.call("_input", td)
+	check(look_sum[0] > 0.1, "мультитач: свайп обзора идёт")
+	var fire_btn = hud.get("_fire_btn")
+	var tr := InputEventScreenTouch.new()
+	tr.pressed = true
+	tr.index = 8
+	tr.position = (fire_btn.get_global_rect() as Rect2).get_center()
+	hud.call("_input", tr)
+	check(hud.get("_fire_id") == 8, "мультитач: палец огня захвачен отдельно от обзора")
+	var td2 := InputEventScreenDrag.new()
+	td2.index = 8
+	td2.position = tr.position + Vector2(40, 0)
+	td2.relative = Vector2(40, 0)
+	var before: float = look_sum[0]
+	hud.call("_input", td2)
+	check(look_sum[0] > before, "мультитач: обзор во время огня тем же пальцем")
+	hud.call("reset_touches")
+	check(hud.get("_look_id") == -1 and hud.get("_fire_id") == -1, "касания: reset_touches отпустил все пальцы разом")
+	# Раскладка: без наложений на трёх экранах, всё >= 56 и внутри экрана.
+	var names := ["joystick", "fire", "reload", "aim", "crouch", "flash", "action", "pause", "menu", "minimap", "harvest"]
+	for vp2 in [Vector2(2340, 1080), Vector2(2400, 1080), Vector2(1920, 1080)]:
+		var rects: Dictionary = GameHud.touch_layout(vp2, false, 1.0)
+		var bad := ""
+		for i in names.size():
+			var ra: Rect2 = rects[names[i]]
+			if ra.position.x < -0.5 or ra.position.y < -0.5 or ra.end.x > vp2.x + 0.5 or ra.end.y > vp2.y + 0.5:
+				bad = names[i] + " вне экрана"
+			if ra.size.x < 56.0 or ra.size.y < 56.0:
+				bad = names[i] + " меньше 56"
+			for j in range(i + 1, names.size()):
+				var rb: Rect2 = rects[names[j]]
+				if ra.intersects(rb):
+					bad = names[i] + " x " + names[j]
+		check(bad == "", "раскладка %.0f×%.0f без наложений%s" % [vp2.x, vp2.y, (" (" + bad + ")") if bad != "" else ""])
+	var rects_l: Dictionary = GameHud.touch_layout(Vector2(2340, 1080), true, 1.0)
+	var fire_l: Rect2 = rects_l["fire"]
+	var joy_l: Rect2 = rects_l["joystick"]
+	check(fire_l.get_center().x < 1170.0 and joy_l.get_center().x > 1170.0, "раскладка левши: огонь слева, джойстик справа")
+	# Большая карта: обратимость координат, тап-метка, щипок.
+	var bm = hud.get("_bigmap")
+	check(bm != null, "карта: большая карта создана")
+	if bm != null:
+		var msize := Vector2(1000, 600)
+		var w1 := Vector3(37.0, 0, -82.0)
+		var sc1 := GameHud.map_world_to_screen(w1, msize, 2.0, Vector2(15, -25))
+		var w2 := GameHud.map_screen_to_world(sc1, msize, 2.0, Vector2(15, -25))
+		check(w2.distance_to(w1) < 0.01, "карта: мир->экран->мир обратимо")
+		bm.set("size", msize)
+		var wp_got := [Vector3.ZERO]
+		bm.connect("waypoint_picked", func(wp: Vector3) -> void: wp_got[0] = wp)
+		var bp := InputEventScreenTouch.new()
+		bp.pressed = true
+		bp.index = 0
+		bp.position = Vector2(300, 300)
+		bm.call("_gui_input", bp)
+		var br := InputEventScreenTouch.new()
+		br.pressed = false
+		br.index = 0
+		br.position = Vector2(302, 301)
+		bm.call("_gui_input", br)
+		check(bool(bm.get("has_waypoint")), "карта: тап ставит путевую метку")
+		var wpw: Vector3 = wp_got[0]
+		check(absf(wpw.x) <= 200.0 and absf(wpw.z) <= 200.0, "карта: метка в границах мира")
+		var z0: float = bm.get("zoom")
+		var pp1 := InputEventScreenTouch.new()
+		pp1.pressed = true
+		pp1.index = 0
+		pp1.position = Vector2(350, 300)
+		bm.call("_gui_input", pp1)
+		var pp2 := InputEventScreenTouch.new()
+		pp2.pressed = true
+		pp2.index = 1
+		pp2.position = Vector2(450, 300)
+		bm.call("_gui_input", pp2)
+		var pd := InputEventScreenDrag.new()
+		pd.index = 1
+		pd.position = Vector2(650, 300)
+		bm.call("_gui_input", pd)
+		check(float(bm.get("zoom")) > z0 + 0.5, "карта: щипок увеличивает масштаб")
+		var wp_before: Vector2 = bm.get("waypoint_xz")
+		var pr1 := InputEventScreenTouch.new()
+		pr1.pressed = false
+		pr1.index = 0
+		pr1.position = Vector2(350, 300)
+		bm.call("_gui_input", pr1)
+		var pr2 := InputEventScreenTouch.new()
+		pr2.pressed = false
+		pr2.index = 1
+		pr2.position = Vector2(650, 300)
+		bm.call("_gui_input", pr2)
+		check(Vector2(bm.get("waypoint_xz")) == wp_before, "карта: отпускание после щипка метку не двигает")
+	# Перезарядка: авто при пустом магазине, доля для кольца.
+	var weapon = main.get("_weapon")
+	check(weapon != null, "оружие: есть в main")
+	if weapon != null:
+		GameState.add_ammo("rifle", 12)
+		var mag: Dictionary = weapon.get("_mag")
+		mag["rifle"] = 0
+		weapon.set("_mag", mag)
+		weapon.set("_cooldown", 0.0)
+		weapon.call("try_fire")
+		check(bool(weapon.call("is_reloading")), "перезарядка: автостарт при пустом магазине")
+		var rf := float(weapon.call("reload_frac"))
+		check(rf >= 0.0 and rf <= 1.0, "перезарядка: доля 0..1 для кольца")
+		weapon.set("_reloading", 0.0)
+	# Сейв новых настроек и метки (старый формат без полей читается дефолтами).
+	GameState.touch_opacity = 0.7
+	GameState.touch_lefty = true
+	GameState.touch_layout = {"fire": [12.0, -8.0]}
+	GameState.waypoint_xz = Vector2(50, -70)
+	GameState.has_waypoint = true
+	GameState.save()
+	GameState.touch_opacity = 1.0
+	GameState.touch_lefty = false
+	GameState.touch_layout = {}
+	GameState.has_waypoint = false
+	GameState.load_save()
+	check(is_equal_approx(GameState.touch_opacity, 0.7) and GameState.touch_lefty, "сейв: прозрачность и левша пережили перезапуск")
+	var flv: Variant = GameState.touch_layout.get("fire", [])
+	check(flv is Array and flv.size() == 2 and is_equal_approx(float(flv[0]), 12.0) and is_equal_approx(float(flv[1]), -8.0), "сейв: сдвиг кнопки пережил перезапуск")
+	check(GameState.has_waypoint and GameState.waypoint_xz.distance_to(Vector2(50, -70)) < 0.01, "сейв: путевая метка пережила перезапуск")
+	GameState.touch_opacity = 1.0
+	GameState.touch_lefty = false
+	GameState.touch_layout = {}
+	GameState.has_waypoint = false
+	GameState.save()
+	hud.set("touch_mode", false)
+
+
 func _run_tests() -> void:
 	print("-- экономика/склад --")
 	_fresh()
@@ -448,6 +684,7 @@ func _run_tests() -> void:
 	GameState.money = 0
 	GameState.load_save()
 	check(GameState.money == 4242, "пауза: сейв записан по сворачиванию, возврат читает файл")
+	await _stage1_checks(main)
 	main.queue_free()
 	await get_tree().process_frame
 

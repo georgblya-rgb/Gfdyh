@@ -105,15 +105,12 @@ func _physics_process(delta: float) -> void:
 	if crouching:
 		speed *= CROUCH_SPEED
 
-	var fwd := -global_transform.basis.z
-	fwd.y = 0.0
-	fwd = fwd.normalized()
-	var right := global_transform.basis.x
-	right.y = 0.0
-	right = right.normalized()
-	var wish := (fwd * move.y + right * move.x) * speed
+	# Движение относительно взгляда камеры (только yaw, без pitch). Раньше
+	# считалось от базиса тела, а тело не вращается (вращается pivot) —
+	# джойстик и WASD шли по мировым осям. Покрыто тестом stick_to_world.
+	var wish := stick_to_world(move, yaw) * speed
 	velocity.x = wish.x
-	velocity.z = wish.z
+	velocity.z = wish.y
 	if is_on_floor():
 		if velocity.y < 0.0:
 			velocity.y = -0.5
@@ -190,6 +187,15 @@ func look(delta_rad: Vector2) -> void:
 func _apply_rotation() -> void:
 	if pivot != null:
 		pivot.rotation = Vector3(pitch, yaw, 0.0)
+
+
+## Джойстик/клавиатура (вправо, вперёд) -> мировое направление (x, z)
+## при горизонтальном повороте камеры yaw (радианы). Вперёд = туда, куда
+## смотрит камера; pitch на движение не влияет.
+static func stick_to_world(stick: Vector2, yaw_rad: float) -> Vector2:
+	var fwd := Vector2(-sinf(yaw_rad), -cosf(yaw_rad))
+	var right := Vector2(cosf(yaw_rad), -sinf(yaw_rad))
+	return right * stick.x + fwd * stick.y
 
 
 ## Сенсорный джойстик: v = (вправо, вперёд), длина <= 1.

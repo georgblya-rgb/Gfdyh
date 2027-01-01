@@ -79,6 +79,7 @@ var _ear_l: Node3D
 var _ear_r: Node3D
 var _tail: Node3D
 var _voice: AudioStreamPlayer3D
+var _label3d: Label3D ## подпись-заглушка (видна только вблизи)
 var _mats: Array[StandardMaterial3D] = []
 
 
@@ -201,6 +202,10 @@ func _enter_state(s: State) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	# Подпись-заглушка видна только вблизи (этап 1): не светится сквозь лес.
+	if _label3d != null and is_instance_valid(_label3d):
+		var cam := get_viewport().get_camera_3d()
+		_label3d.visible = cam != null and cam.global_position.distance_squared_to(_label3d.global_position) < 484.0
 	_now += delta
 	if state == State.DEAD:
 		_dead_time += delta
@@ -911,14 +916,15 @@ func _play_state_animation() -> void:
 func _add_voice_and_label(text: String, label_y: float) -> void:
 	var label := Label3D.new()
 	label.name = "PlaceholderLabel"
+	_label3d = label
 	label.text = text
 	label.font_size = 80
-	label.pixel_size = 0.0035
+	label.pixel_size = 0.0028
 	label.modulate = Color(1.0, 0.82, 0.35)
 	label.outline_size = 10
 	label.outline_modulate = Color(0, 0, 0, 0.85)
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.no_depth_test = true
+	label.no_depth_test = false
 	label.position = Vector3(0, label_y, 0)
 	label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_rig.add_child(label)
@@ -1193,14 +1199,15 @@ func _build_placeholder_deer() -> void:
 	# Явная метка заглушки — убрать, когда ляжет настоящий .glb.
 	var label := Label3D.new()
 	label.name = "PlaceholderLabel"
+	_label3d = label
 	label.text = "ЗАГЛУШКА · ОЛЕНЬ"
 	label.font_size = 80
-	label.pixel_size = 0.0035
+	label.pixel_size = 0.0028
 	label.modulate = Color(1.0, 0.82, 0.35)
 	label.outline_size = 10
 	label.outline_modulate = Color(0, 0, 0, 0.85)
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.no_depth_test = true
+	label.no_depth_test = false
 	label.position = Vector3(0, 2.3, 0)
 	label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_rig.add_child(label)

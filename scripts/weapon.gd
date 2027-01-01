@@ -271,6 +271,13 @@ func is_reloading() -> bool:
 	return _reloading > 0.0
 
 
+## Доля перезарядки 0..1 (кольцо на сенсорной кнопке «Перезарядка»).
+func reload_frac() -> float:
+	if _reloading > 0.0 and _reload_total > 0.0:
+		return clampf(1.0 - _reloading / _reload_total, 0.0, 1.0)
+	return 0.0
+
+
 ## Перезарядка из общего запаса патронов (GameState.ammo).
 func start_reload() -> bool:
 	if _reloading > 0.0 or data == null:

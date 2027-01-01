@@ -65,6 +65,14 @@ func _process(delta: float) -> void:
 		if m is StandardMaterial3D:
 			(m as StandardMaterial3D).emission_energy_multiplier = 0.25 + 2.2 * night
 	_update_agents(delta)
+	if _sign_labels.is_empty():
+		_collect_labels(self)
+	var cam := get_viewport().get_camera_3d()
+	if cam != null:
+		var cp := cam.global_position
+		for l in _sign_labels:
+			if is_instance_valid(l):
+				l.visible = cp.distance_squared_to(l.global_position) < 900.0
 
 
 func _update_agents(delta: float) -> void:
@@ -130,11 +138,21 @@ func _add_box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, rot: V
 	return mi
 
 
+var _sign_labels: Array[Label3D] = []
+
+
+func _collect_labels(n: Node) -> void:
+	for c in n.get_children():
+		if c is Label3D:
+			_sign_labels.append(c as Label3D)
+		_collect_labels(c)
+
+
 func _sign(parent: Node3D, text: String, pos: Vector3, size: float = 0.012, color := Color(0.545, 0.831, 0.314)) -> Label3D:
 	var l := Label3D.new()
 	l.text = text
 	l.font_size = 96
-	l.pixel_size = size
+	l.pixel_size = size * 0.55 # этап 1: подписи мельче, видны только вблизи
 	l.modulate = color
 	l.outline_size = 14
 	l.outline_modulate = Color(0, 0, 0, 0.85)

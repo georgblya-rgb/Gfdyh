@@ -24,6 +24,9 @@ signal aim_changed(on: bool)
 ## Большая карта открыта/закрыта (main глушит сенсорный джойстик).
 signal bigmap_toggled(open: bool)
 signal look_delta(delta_rad: Vector2)
+signal reload_requested
+## Кнопка «Точки съёмки А/Б/В» в паузе (main телепортирует и показывает кадр).
+signal screenshot_points_requested
 
 const RES_FONT := "res://assets/fonts/Montserrat-Regular.ttf"
 const RES_FONT_BOLD := "res://assets/fonts/Montserrat-Bold.ttf"
@@ -71,6 +74,31 @@ var _touch_ui: Control
 var _joystick: Joystick
 var _touch_buttons: Array[Button] = []
 var _look_id: int = -1
+var _fire_id: int = -1 ## палец на кнопке «Огонь» (он же ведёт обзор при драге)
+var _btns: Dictionary = {} ## имя -> Button/Control перетаскиваемых кнопок
+var _base_rects: Dictionary = {} ## имя -> Rect2 базовой раскладки (без сдвигов)
+var _ring: RingOverlay
+var _action_btn: Button
+var _action_kind: String = ""
+var _menu_btn: Button
+var _menu_panel: PanelContainer
+var _pause_btn: Button
+var _reload_btn: Button
+var _crouch_btn: Button
+var _flash_btn: Button
+var _map_tap_btn: Button
+var _drag_mode: bool = false
+var _drag_id: int = -1
+var _drag_name: String = ""
+var _drag_grab_off := Vector2.ZERO
+var _safe_insets := Vector4.ZERO ## (l, t, r, b) safe area в пикселях вьюпорта
+var _lefty_btn: Button
+var _drag_btn: Button
+var _size_slider: HSlider
+var _opacity_slider: HSlider
+var _shot_root: Control
+var _shot_rect: TextureRect
+var _shot_label: Label
 var _cache_weapon_name: String = ""
 var _cache_ammo_text: String = ""
 var _minimap: Minimap
@@ -84,6 +112,7 @@ var _bigmap_root: Control
 var _bigmap_open: bool = false
 var _last_points: Array = []
 var _last_player_pos := Vector3.ZERO
+var _last_yaw: float = 0.0
 ## --- этап 2 блок 0: оверлей производительности
 var _perf_panel: PanelContainer
 var _perf_label: Label
@@ -96,78 +125,101 @@ var _zone_label: Label
 
 class Joystick:
 	extends Control
-	## Плавающий виртуальный джойстик: начало — точка касания, значение
-	## value = (вправо, вперёд), длина <= 1, мёртвая зона 0.12.
+	## ФИКСИРОВАННЫЙ джойстик (этап 1): центр всегда в середине зоны, круг не
+	## переезжает за пальцем. Касание ловится по индексу внутри зоны, ручка
+	## упирается в край (value длина <= 1), у края — бег (HUD смотрит длину).
 	var value := Vector2.ZERO
 	var use_mouse: bool = false
 	var _active_id: int = -1
-	var _origin := Vector2.ZERO
 	var _mouse_down: bool = false
+	var _knob := Vector2.ZERO
 
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_STOP
 
+	func _center() -> Vector2:
+		return size * 0.5
+
+	func _max_r() -> float:
+		return minf(size.x, size.y) * 0.38
+
 	func _draw() -> void:
-		var c := _origin if _origin != Vector2.ZERO else size * 0.5
+		var c := _center()
 		var r := minf(size.x, size.y) * 0.5
 		if r <= 0.0:
 			return
 		draw_circle(c, r, Color(1, 1, 1, 0.10))
 		draw_arc(c, r - 1.5, 0.0, TAU, 40, Color(1, 1, 1, 0.35), 2.0, true)
-		var knob := c + Vector2(value.x, -value.y) * (r * 0.58)
-		draw_circle(knob, r * 0.36, Color(1, 1, 1, 0.30))
-		draw_arc(knob, r * 0.36, 0.0, TAU, 32, Color(1, 1, 1, 0.55), 2.0, true)
+		var col := Color(1, 1, 1, 0.30)
+		if value.length() > 0.92:
+			col = Color(0.878, 0.643, 0.294, 0.55) # бег у края круга
+		draw_circle(c + _knob, r * 0.34, col)
+		draw_arc(c + _knob, r * 0.34, 0.0, TAU, 32, Color(1, 1, 1, 0.55), 2.0, true)
 
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventScreenTouch:
 			var t := event as InputEventScreenTouch
 			if t.pressed and _active_id == -1:
 				_active_id = t.index
-				_origin = t.position - global_position
 				_update(t.position)
 				accept_event()
 			elif not t.pressed and t.index == _active_id:
-				_active_id = -1
-				_reset()
+				reset_all()
 				accept_event()
-		elif event is InputEventScreenDrag:
-			var d := event as InputEventScreenDrag
-			if d.index == _active_id:
-				_update(d.position)
-				accept_event()
+			elif event is InputEventScreenDrag:
+				var d := event as InputEventScreenDrag
+				if d.index == _active_id:
+					_update(d.position)
+					accept_event()
 		elif use_mouse and event is InputEventMouseButton:
 			var mb := event as InputEventMouseButton
 			if mb.button_index == MOUSE_BUTTON_LEFT:
 				if mb.pressed and not _mouse_down:
 					_mouse_down = true
-					_origin = mb.position - global_position
 					_update(mb.position)
 					accept_event()
 				elif not mb.pressed and _mouse_down:
-					_mouse_down = false
-					_reset()
+					reset_all()
 					accept_event()
 		elif use_mouse and event is InputEventMouseMotion and _mouse_down:
 			var mm := event as InputEventMouseMotion
 			_update(mm.position)
 			accept_event()
 
-	func _update(global_pos: Vector2) -> void:
-		var center := _origin + global_position
-		var d := global_pos - center
-		var max_r := 56.0
+	func _update(local_pos: Vector2) -> void:
+		var d := local_pos - _center()
+		var max_r := _max_r()
+		if max_r <= 0.0:
+			return
 		if d.length() > max_r:
 			d = d.normalized() * max_r
+		_knob = d
 		var v := Vector2(d.x / max_r, -d.y / max_r)
 		if v.length() < 0.12:
 			v = Vector2.ZERO
 		value = v
 		queue_redraw()
 
-	func _reset() -> void:
+	## Сброс касаний (пауза/сворачивание): зовёт HUD.reset_touches().
+	func reset_all() -> void:
+		_active_id = -1
+		_mouse_down = false
 		value = Vector2.ZERO
-		_origin = Vector2.ZERO
+		_knob = Vector2.ZERO
 		queue_redraw()
+
+
+class RingOverlay:
+	extends Control
+	## Кольцо прогресса перезарядки поверх кнопки (рисует дугу по frac 0..1).
+	var frac: float = 0.0
+
+	func _draw() -> void:
+		if frac <= 0.0:
+			return
+		var c := size * 0.5
+		var r := minf(size.x, size.y) * 0.5 - 4.0
+		draw_arc(c, r, -PI * 0.5, -PI * 0.5 + TAU * clampf(frac, 0.0, 1.0), 40, Color(0.878, 0.643, 0.294, 0.95), 6.0, true)
 
 
 func _ready() -> void:
@@ -177,8 +229,10 @@ func _ready() -> void:
 	_build_touch_ui()
 	_build_menus()
 	_build_bigmap()
+	_build_shot_preview()
 	_build_perf_panel()
 	apply_touch_button_scale(GameState.touch_btn_scale)
+	apply_touch_opacity(GameState.touch_opacity)
 	_apply_safe_area()
 	get_viewport().size_changed.connect(_apply_safe_area)
 	if _joystick != null:
@@ -235,6 +289,7 @@ class Minimap:
 	## машина и игрок. Данные кормит main каждый кадр через set_minimap().
 	var player_pos := Vector3.ZERO
 	var points: Array = []
+	var player_yaw: float = 0.0
 	var show_player: bool = false
 
 	func _map(p: Vector3) -> Vector2:
@@ -255,6 +310,10 @@ class Minimap:
 				"dog_target":
 					draw_circle(c, 4.2, Color(1.0, 0.85, 0.25, 0.35))
 					draw_arc(c, 4.2, 0.0, TAU, 20, Color(1.0, 0.85, 0.25), 1.6, true)
+				"waypoint":
+					draw_colored_polygon(PackedVector2Array([
+						c + Vector2(0, -6), c + Vector2(4.5, 0), c + Vector2(0, 6), c + Vector2(-4.5, 0)]),
+						Color(1.0, 0.80, 0.25))
 				_:
 					var col := Color(0.815, 0.902, 0.690)
 					if bool(pt.get("aggressive", false)):
@@ -262,33 +321,62 @@ class Minimap:
 					draw_circle(c, 2.6, col)
 		if show_player:
 			var pc := _map(player_pos)
-			draw_circle(pc, 4.0, Color(0.545, 0.831, 0.314))
-			draw_arc(pc, 4.0, 0.0, TAU, 20, Color(1, 1, 1, 0.9), 1.5, true)
+			var fwd := Vector2(-sin(player_yaw), -cos(player_yaw))
+			var per := Vector2(-fwd.y, fwd.x)
+			draw_colored_polygon(PackedVector2Array([
+				pc + fwd * 8.0, pc - fwd * 4.0 + per * 5.0, pc - fwd * 4.0 - per * 5.0]),
+				Color(0.545, 0.831, 0.314))
 
 
 class BigMap:
 	extends Control
-	## Большая карта (N / кнопка «Карта»): вся карта 400x400 м, те же точки,
-	## что у миникарты, сетка 100 м и легенда. Данные — из set_minimap.
+	## Большая карта: масштаб щипком, перетаскивание, тап ставит путевую
+	## метку (signal waypoint_picked). Преобразования координат — статики
+	## GameHud.map_* (покрыты тестами). Данные — из set_minimap.
+	signal waypoint_picked(world: Vector3)
+
 	var player_pos := Vector3.ZERO
+	var player_yaw: float = 0.0
 	var points: Array = []
 	var show_player: bool = false
+	var waypoint_xz := Vector2.ZERO
+	var has_waypoint: bool = false
+	var zoom: float = 1.6
+	var pan := Vector2.ZERO
+	var _touches: Dictionary = {} ## index -> локальная позиция
+	var _pinch_dist: float = 0.0
+	var _pinch_zoom: float = 1.6
+	var _pinch_anchor := Vector2.ZERO ## базовая точка под серединой щипка
+	var _down_pos := Vector2.ZERO
+	var _down_msec: int = 0
+	var _dragged: bool = false
 
-	func _map(p: Vector3) -> Vector2:
-		return Vector2((p.x + 200.0) / 400.0 * size.x, (p.z + 200.0) / 400.0 * size.y)
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_STOP
+
+	func reset_view() -> void:
+		zoom = 1.6
+		pan = Vector2.ZERO
+		focus_on(player_pos)
+
+	func focus_on(world: Vector3) -> void:
+		if size.x <= 0.0 or size.y <= 0.0:
+			return
+		pan = -(GameHud.map_base_point(world, size) - size * 0.5) * zoom
+		queue_redraw()
+
+	func _s(w: Vector3) -> Vector2:
+		return GameHud.map_world_to_screen(w, size, zoom, pan)
 
 	func _draw() -> void:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.04, 0.07, 0.05, 0.92), true)
-		draw_rect(Rect2(Vector2.ZERO, size), Color(1, 1, 1, 0.35), false, 2.0)
-		for i in range(1, 4):
-			var gx := float(i) * size.x / 4.0
-			var gz := float(i) * size.y / 4.0
-			draw_line(Vector2(gx, 0), Vector2(gx, size.y), Color(1, 1, 1, 0.10), 1.0)
-			draw_line(Vector2(0, gz), Vector2(size.x, gz), Color(1, 1, 1, 0.10), 1.0)
+		if size.x > 0.0 and size.y > 0.0:
+			_draw_terrain_cells()
+			_draw_grid()
 		for pt in points:
 			var kind := String(pt.get("kind", "animal"))
 			var pos: Vector3 = pt.get("pos", Vector3.ZERO)
-			var c := _map(pos)
+			var c := _s(pos)
 			match kind:
 				"shop":
 					draw_rect(Rect2(c - Vector2(6, 6), Vector2(12, 12)), Color(0.878, 0.643, 0.294), true)
@@ -302,45 +390,269 @@ class BigMap:
 					if bool(pt.get("aggressive", false)):
 						col = Color(0.878, 0.337, 0.247)
 					draw_circle(c, 4.5, col)
+		if has_waypoint:
+			var wp := Vector3(waypoint_xz.x, 0.0, waypoint_xz.y)
+			var wc := _s(wp)
+			draw_colored_polygon(PackedVector2Array([
+				wc + Vector2(0, -11), wc + Vector2(8, 0), wc + Vector2(0, 11), wc + Vector2(-8, 0)]),
+				Color(1.0, 0.80, 0.25))
+			draw_arc(wc, 15.0, 0.0, TAU, 28, Color(1.0, 0.80, 0.25, 0.7), 2.0, true)
+			var font := get_theme_default_font()
+			if font != null:
+				var dist := int(player_pos.distance_to(wp))
+				draw_string(font, wc + Vector2(12, -8), "%d м" % dist, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(1.0, 0.85, 0.35))
 		if show_player:
-			var pc := _map(player_pos)
-			draw_circle(pc, 7.0, Color(0.545, 0.831, 0.314))
-			draw_arc(pc, 7.0, 0.0, TAU, 24, Color(1, 1, 1, 0.9), 2.0, true)
-		var font := get_theme_default_font()
-		if font != null:
-			draw_string(font, Vector2(10, size.y - 36.0), "Оранжевый квадрат — магазин, синий — машина,", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.85))
-			draw_string(font, Vector2(10, size.y - 14.0), "точки — звери (красные — опасные), жёлтый круг — цель собаки", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.85))
+			var pc := _s(player_pos)
+			var fwd := Vector2(-sin(player_yaw), -cos(player_yaw))
+			var per := Vector2(-fwd.y, fwd.x)
+			draw_colored_polygon(PackedVector2Array([
+				pc + fwd * 16.0, pc - fwd * 8.0 + per * 9.0, pc - fwd * 8.0 - per * 9.0]),
+				Color(0.545, 0.831, 0.314))
+		var font2 := get_theme_default_font()
+		if font2 != null:
+			draw_string(font2, Vector2(10, size.y - 58.0), "Тап по карте — путевая метка · щипок — масштаб · тяни — сдвиг", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.9))
+			draw_string(font2, Vector2(10, size.y - 36.0), "Оранжевый квадрат — магазин, синий — машина,", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.85))
+			draw_string(font2, Vector2(10, size.y - 14.0), "точки — звери (красные — опасные), жёлтый круг — цель собаки", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.85))
+
+	func _draw_terrain_cells() -> void:
+		# Клетки 40 м: оттенок по высоте (вода ниже WATER_Y, холмы бурее).
+		var view := Rect2(Vector2.ZERO, size)
+		for gx in range(-200, 200, 40):
+			for gz in range(-200, 200, 40):
+				var a := _s(Vector3(gx, 0, gz))
+				var b := _s(Vector3(gx + 40, 0, gz + 40))
+				var r := Rect2(minf(a.x, b.x), minf(a.y, b.y), absf(b.x - a.x), absf(b.y - a.y))
+				if not view.intersects(r):
+					continue
+				var h := TerrainMath.height_at(gx + 20.0, gz + 20.0)
+				var col: Color
+				if h < TerrainMath.WATER_Y + 0.05:
+					col = Color(0.20, 0.32, 0.42)
+				else:
+					var t := clampf((h + 2.0) / 14.0, 0.0, 1.0)
+					col = Color(0.24, 0.34, 0.18).lerp(Color(0.45, 0.38, 0.26), t)
+				draw_rect(r, col, true)
+
+	func _draw_grid() -> void:
+		for g in range(-200, 201, 100):
+			var a1 := _s(Vector3(g, 0, -200))
+			var a2 := _s(Vector3(g, 0, 200))
+			draw_line(a1, a2, Color(1, 1, 1, 0.12), 1.0)
+			var b1 := _s(Vector3(-200, 0, g))
+			var b2 := _s(Vector3(200, 0, g))
+			draw_line(b1, b2, Color(1, 1, 1, 0.12), 1.0)
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventScreenTouch:
+			var t := event as InputEventScreenTouch
+			if t.pressed:
+				_touches[t.index] = t.position
+				if _touches.size() == 1:
+					_down_pos = t.position
+					_down_msec = Time.get_ticks_msec()
+					_dragged = false
+				elif _touches.size() == 2:
+					var pts: Array = _touches.values()
+					_pinch_dist = (pts[0] as Vector2).distance_to(pts[1] as Vector2)
+					_pinch_zoom = zoom
+					var mid: Vector2 = (pts[0] + pts[1]) * 0.5
+					_pinch_anchor = (mid - size * 0.5 - pan) / maxf(zoom, 0.001) + size * 0.5
+					_dragged = true
+				accept_event()
+			else:
+				var was_single := _touches.size() == 1 and _touches.has(t.index)
+				_touches.erase(t.index)
+				if was_single and not _dragged and Time.get_ticks_msec() - _down_msec < 400:
+					var w := GameHud.map_screen_to_world(t.position, size, zoom, pan)
+					waypoint_xz = Vector2(clampf(w.x, -200.0, 200.0), clampf(w.z, -200.0, 200.0))
+					has_waypoint = true
+					waypoint_picked.emit(Vector3(waypoint_xz.x, 0.0, waypoint_xz.y))
+					queue_redraw()
+				accept_event()
+		elif event is InputEventScreenDrag:
+			var d := event as InputEventScreenDrag
+			if _touches.has(d.index):
+				_touches[d.index] = d.position
+			if _touches.size() == 2:
+				var pts2: Array = _touches.values()
+				var mid2: Vector2 = (pts2[0] + pts2[1]) * 0.5
+				var dist := (pts2[0] as Vector2).distance_to(pts2[1] as Vector2)
+				if _pinch_dist > 1.0:
+					zoom = clampf(_pinch_zoom * dist / _pinch_dist, 1.0, 6.0)
+				pan = mid2 - size * 0.5 - (_pinch_anchor - size * 0.5) * zoom
+				_dragged = true
+			elif _touches.size() == 1 and d.index == _touches.keys()[0]:
+				pan += d.relative
+				if d.position.distance_to(_down_pos) > 12.0:
+					_dragged = true
+			pan.x = clampf(pan.x, -size.x, size.x)
+			pan.y = clampf(pan.y, -size.y, size.y)
+			queue_redraw()
+			accept_event()
+
+
+## Базовая точка карты (без масштаба/сдвига): мир 400x400 м -> размер контрола.
+static func map_base_point(w: Vector3, size: Vector2) -> Vector2:
+	return Vector2((w.x + 200.0) / 400.0 * size.x, (w.z + 200.0) / 400.0 * size.y)
+
+
+static func map_world_to_screen(w: Vector3, size: Vector2, zoom: float, pan: Vector2) -> Vector2:
+	return size * 0.5 + (map_base_point(w, size) - size * 0.5) * zoom + pan
+
+
+static func map_screen_to_world(scr: Vector2, size: Vector2, zoom: float, pan: Vector2) -> Vector3:
+	var base := (scr - size * 0.5 - pan) / maxf(zoom, 0.001) + size * 0.5
+	return Vector3(base.x / maxf(size.x, 1.0) * 400.0 - 200.0, 0.0,
+		base.y / maxf(size.y, 1.0) * 400.0 - 200.0)
 
 
 # -------------------------------------------------------------- сенсорный обзор
 
 func _input(event: InputEvent) -> void:
-	if not touch_mode or touch_ui_blocked:
+	if not touch_mode:
+		return
+	# Перетаскивание кнопок в настройках работает и при открытой паузе.
+	if _drag_mode and _input_drag_edit(event):
+		return
+	if touch_ui_blocked:
 		return
 	if (_start_root != null and _start_root.visible) or (_pause_root != null and _pause_root.visible):
 		return
 	if event is InputEventScreenTouch:
 		var t := event as InputEventScreenTouch
-		if t.pressed and _look_id == -1:
-			if _is_ui_touch(t.position):
+		if t.pressed:
+			# Палец на «Огне»: тот же палец может вести обзор при драге.
+			if _fire_id == -1 and _fire_btn != null and _fire_btn.visible and _fire_btn.get_global_rect().has_point(t.position):
+				_fire_id = t.index
 				return
-			_look_id = t.index
-		elif not t.pressed and t.index == _look_id:
-			_look_id = -1
+			if _look_id == -1 and not _is_ui_touch(t.position):
+				_look_id = t.index
+		else:
+			if t.index == _look_id:
+				_look_id = -1
+			if t.index == _fire_id:
+				_fire_id = -1
 	elif event is InputEventScreenDrag:
 		var d := event as InputEventScreenDrag
-		if d.index == _look_id:
-			# Чувствительность свайпа как в старом коде (Po = 0.0042).
+		if d.index == _look_id or d.index == _fire_id:
+			# Чувствительность свайпа как в старом коде (Po = 0.0042);
+			# множитель из настроек применяет main в _on_look_delta.
 			look_delta.emit(d.relative * 0.0042)
 
 
-func _is_ui_touch(pos: Vector2) -> bool:
-	if _joystick != null and _joystick.get_global_rect().has_point(pos):
-		return true
-	for b in _touch_buttons:
-		if b.visible and b.get_global_rect().has_point(pos):
+## Режим перетаскивания кнопок (настройка в паузе): ведём кнопку за палец,
+## сдвиг от базовой раскладки пишем в GameState.touch_layout и в сейв.
+func _input_drag_edit(event: InputEvent) -> bool:
+	if event is InputEventScreenTouch:
+		var t := event as InputEventScreenTouch
+		if t.pressed and _drag_id == -1:
+			for name in _btns.keys():
+				var b := _btns[name] as Control
+				if b != null and b.visible and b.get_global_rect().has_point(t.position):
+					_drag_id = t.index
+					_drag_name = String(name)
+					_drag_grab_off = b.position - t.position
+					get_viewport().set_input_as_handled()
+					return true
+		elif not t.pressed and t.index == _drag_id:
+			_drag_id = -1
+			if _drag_name != "" and _btns.has(_drag_name) and _base_rects.has(_drag_name):
+				var b2 := _btns[_drag_name] as Control
+				var base := _base_rects[_drag_name] as Rect2
+				var delta := b2.position - base.position
+				if delta.length() > 1.0:
+					GameState.touch_layout[_drag_name] = [delta.x, delta.y]
+				else:
+					GameState.touch_layout.erase(_drag_name)
+				GameState.save()
+			_drag_name = ""
+			get_viewport().set_input_as_handled()
+			return true
+	elif event is InputEventScreenDrag:
+		var d := event as InputEventScreenDrag
+		if d.index == _drag_id and _btns.has(_drag_name):
+			var b3 := _btns[_drag_name] as Control
+			var vp := get_viewport().get_visible_rect().size
+			var np := d.position + _drag_grab_off
+			np.x = clampf(np.x, 0.0, maxf(0.0, vp.x - b3.size.x))
+			np.y = clampf(np.y, 0.0, maxf(0.0, vp.y - b3.size.y))
+			b3.position = np
+			get_viewport().set_input_as_handled()
 			return true
 	return false
+
+
+## Сброс всех касаний (пауза/сворачивание приложения): джойстик, обзор,
+## огонь и перетаскивание отпускают пальцы разом.
+func reset_touches() -> void:
+	_look_id = -1
+	_fire_id = -1
+	_drag_id = -1
+	_drag_name = ""
+	fire_pressed = false
+	if _joystick != null:
+		_joystick.reset_all()
+	if _fire_btn != null and is_instance_valid(_fire_btn):
+		_fire_btn.button_pressed = false
+
+
+func _is_ui_touch(pos: Vector2) -> bool:
+	if _joystick != null and _joystick.visible and _joystick.get_global_rect().has_point(pos):
+		return true
+	if _minimap != null and _minimap.visible and _minimap.get_global_rect().has_point(pos):
+		return true
+	if _menu_panel != null and _menu_panel.visible and _menu_panel.get_global_rect().has_point(pos):
+		return true
+	for b in _touch_buttons:
+		if is_instance_valid(b) and b.visible and b.get_global_rect().has_point(pos):
+			return true
+	return false
+
+
+## Контекстная кнопка «Действие» вместо постоянных Магазин/Дом/Машина:
+## kind = "" прячет кнопку; shop/car/blind эмитят старые сигналы main.
+func set_action_context(kind: String, text: String) -> void:
+	_action_kind = kind
+	if _action_btn != null:
+		_action_btn.visible = kind != ""
+		if text != "" and _action_btn.text != text:
+			_action_btn.text = text
+
+
+func _on_action_pressed() -> void:
+	match _action_kind:
+		"shop":
+			shop_requested.emit()
+		"village":
+			village_requested.emit()
+		"car":
+			car_requested.emit()
+		"blind":
+			blind_requested.emit()
+
+
+## Доля перезарядки для кольца на кнопке (кормит main из Weapon).
+func set_reload_frac(f: float) -> void:
+	if _ring != null and not is_equal_approx(_ring.frac, f):
+		_ring.frac = f
+		_ring.queue_redraw()
+
+
+func _set_toggle_tint(btn: Button, on: bool) -> void:
+	if btn == null:
+		return
+	if on:
+		btn.add_theme_color_override("font_color", COL_ACCENT)
+	else:
+		btn.remove_theme_color_override("font_color")
+
+
+func set_crouch_on(on: bool) -> void:
+	_set_toggle_tint(_crouch_btn, on)
+
+
+func set_flash_on(on: bool) -> void:
+	_set_toggle_tint(_flash_btn, on)
 
 
 func get_touch_move() -> Vector2:
@@ -369,18 +681,22 @@ func show_start() -> void:
 
 
 func show_pause() -> void:
+	reset_touches()
 	_pause_root.visible = true
+	_refresh_setting_buttons()
 	_refresh_touch()
 
 
 func hide_menus() -> void:
 	_start_root.visible = false
 	_pause_root.visible = false
+	if _drag_mode:
+		_set_drag_mode(false)
 	_refresh_touch()
 
 
 func _refresh_touch() -> void:
-	_touch_ui.visible = touch_mode and not touch_ui_blocked and not _start_root.visible and not _pause_root.visible
+	_touch_ui.visible = touch_mode and (_drag_mode or (not touch_ui_blocked and not _start_root.visible and not _pause_root.visible))
 
 
 func set_touch_ui_blocked(value: bool) -> void:
@@ -388,18 +704,26 @@ func set_touch_ui_blocked(value: bool) -> void:
 	_refresh_touch()
 
 
-func set_minimap(player_position: Vector3, minimap_points: Array, show: bool = true) -> void:
+func set_minimap(player_position: Vector3, minimap_points: Array, show: bool = true, player_yaw: float = 0.0) -> void:
 	_last_player_pos = player_position
+	_last_yaw = player_yaw
 	_last_points = minimap_points
+	var pts := minimap_points.duplicate()
+	if GameState.has_waypoint:
+		pts.append({"kind": "waypoint", "pos": Vector3(GameState.waypoint_xz.x, 0.0, GameState.waypoint_xz.y)})
 	if _minimap != null:
 		_minimap.player_pos = player_position
-		_minimap.points = minimap_points
+		_minimap.player_yaw = player_yaw
+		_minimap.points = pts
 		_minimap.show_player = show
 		_minimap.queue_redraw()
 	if _bigmap != null and _bigmap_root != null and _bigmap_root.visible:
 		_bigmap.player_pos = player_position
-		_bigmap.points = minimap_points
+		_bigmap.player_yaw = player_yaw
+		_bigmap.points = pts
 		_bigmap.show_player = show
+		_bigmap.waypoint_xz = GameState.waypoint_xz
+		_bigmap.has_waypoint = GameState.has_waypoint
 		_bigmap.queue_redraw()
 
 
@@ -867,12 +1191,7 @@ func _build_hud() -> void:
 	# Миникарта справа вверху.
 	_minimap = Minimap.new()
 	_minimap.name = "Minimap"
-	_minimap.anchor_left = 1.0
-	_minimap.anchor_right = 1.0
-	_minimap.offset_left = -162
-	_minimap.offset_right = -12
-	_minimap.offset_top = 10
-	_minimap.offset_bottom = 160
+	_minimap.set_meta("skip_safe", true)
 	_minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_minimap)
 
@@ -911,6 +1230,7 @@ func _build_bigmap() -> void:
 	_bigmap_root.name = "BigMapRoot"
 	_full_rect(_bigmap_root)
 	_bigmap_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_bigmap_root.set_meta("skip_safe", true)
 	var dim := ColorRect.new()
 	dim.color = Color(0.02, 0.03, 0.02, 0.55)
 	_full_rect(dim)
@@ -922,8 +1242,9 @@ func _build_bigmap() -> void:
 	_bigmap.offset_top = 48.0
 	_bigmap.offset_right = -56.0
 	_bigmap.offset_bottom = -88.0
-	_bigmap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bigmap.mouse_filter = Control.MOUSE_FILTER_STOP
 	_bigmap_root.add_child(_bigmap)
+	_bigmap.waypoint_picked.connect(_on_waypoint_picked)
 	var close_btn := _button("Закрыть карту (N)", true)
 	close_btn.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	close_btn.offset_left = -115.0
@@ -933,6 +1254,15 @@ func _build_bigmap() -> void:
 	close_btn.pressed.connect(_on_ui_click)
 	close_btn.pressed.connect(func() -> void: toggle_bigmap())
 	_bigmap_root.add_child(close_btn)
+	var clear_btn := _button("Сбросить метку", true)
+	clear_btn.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	clear_btn.offset_left = -352.0
+	clear_btn.offset_right = -127.0
+	clear_btn.offset_top = -68.0
+	clear_btn.offset_bottom = -14.0
+	clear_btn.pressed.connect(_on_ui_click)
+	clear_btn.pressed.connect(_on_clear_waypoint)
+	_bigmap_root.add_child(clear_btn)
 	_bigmap_root.visible = false
 	add_child(_bigmap_root)
 
@@ -945,14 +1275,91 @@ func toggle_bigmap() -> void:
 	_bigmap_root.visible = _bigmap_open
 	if _bigmap_open and _bigmap != null:
 		_bigmap.player_pos = _last_player_pos
+		_bigmap.player_yaw = _last_yaw
 		_bigmap.points = _last_points
 		_bigmap.show_player = true
+		_bigmap.waypoint_xz = GameState.waypoint_xz
+		_bigmap.has_waypoint = GameState.has_waypoint
+		_bigmap.reset_view()
 		_bigmap.queue_redraw()
 	bigmap_toggled.emit(_bigmap_open)
 
 
+func _on_waypoint_picked(w: Vector3) -> void:
+	GameState.waypoint_xz = Vector2(w.x, w.z)
+	GameState.has_waypoint = true
+	GameState.save()
+	toast("Путевая метка: %d м" % int(_last_player_pos.distance_to(w)), 2.5)
+
+
+func _on_clear_waypoint() -> void:
+	GameState.has_waypoint = false
+	GameState.save()
+	if _bigmap != null:
+		_bigmap.has_waypoint = false
+		_bigmap.queue_redraw()
+	toast("Путевая метка сброшена", 1.8)
+
+
 func is_bigmap_open() -> bool:
 	return _bigmap_open
+
+
+## Превью кадра точки съёмки (А/Б/В): кадр на весь экран, пользователь
+## снимает его кнопками телефона; PNG также лежит в user://shots/.
+func _build_shot_preview() -> void:
+	_shot_root = Control.new()
+	_shot_root.name = "ShotRoot"
+	_full_rect(_shot_root)
+	_shot_root.set_meta("skip_safe", true)
+	_shot_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	var bg := ColorRect.new()
+	bg.color = Color(0, 0, 0, 0.88)
+	_full_rect(bg)
+	_shot_root.add_child(bg)
+	_shot_rect = TextureRect.new()
+	_shot_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_shot_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_shot_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_shot_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_shot_root.add_child(_shot_rect)
+	_shot_label = _label("", 17, COL_TEXT)
+	_shot_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_shot_label.offset_left = -440.0
+	_shot_label.offset_right = 440.0
+	_shot_label.offset_top = 12.0
+	_shot_label.offset_bottom = 66.0
+	_shot_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shot_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_shot_root.add_child(_shot_label)
+	var close_btn := _button("Закрыть", true)
+	close_btn.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	close_btn.offset_left = -110.0
+	close_btn.offset_right = 110.0
+	close_btn.offset_top = -76.0
+	close_btn.offset_bottom = -18.0
+	close_btn.pressed.connect(_on_ui_click)
+	close_btn.pressed.connect(_close_shot)
+	_shot_root.add_child(close_btn)
+	_shot_root.visible = false
+	add_child(_shot_root)
+
+
+func show_shot_preview(tex: Texture2D, caption: String) -> void:
+	if _shot_root == null:
+		_build_shot_preview()
+	_shot_rect.texture = tex
+	_shot_label.text = caption
+	_shot_root.visible = true
+	touch_ui_blocked = true
+	_refresh_touch()
+
+
+func _close_shot() -> void:
+	if _shot_root != null:
+		_shot_root.visible = false
+	touch_ui_blocked = false
+	_refresh_touch()
 
 
 ## Вырезы экрана: все полноэкранные корни HUD сдвигаем внутрь safe area.
@@ -965,34 +1372,145 @@ func _apply_safe_area() -> void:
 	var t := clampf(float(safe.position.y), 0.0, win.y)
 	var r := clampf(float(safe.position.x + safe.size.x), 0.0, win.x)
 	var b := clampf(float(safe.position.y + safe.size.y), 0.0, win.y)
+	_safe_insets = Vector4(l, t, win.x - r, win.y - b)
 	for c in get_children():
 		if c is Control:
 			var ctl := c as Control
+			# Полноэкранные затемнения (меню/карта/превью) НЕ сдвигаем: иначе
+			# полоса у выреза остаётся без затемнения. TouchUI тоже на месте —
+			# вырезы учитывает touch_layout через _safe_insets.
+			if bool(ctl.get_meta("skip_safe", false)):
+				continue
 			ctl.offset_left = l
 			ctl.offset_top = t
 			ctl.offset_right = -(win.x - r)
 			ctl.offset_bottom = -(win.y - b)
+	apply_touch_layout()
 
 
-## Размер сенсорных кнопок из настроек (0.8..1.35).
+## Раскладка сенсорного управления (этап 1, схема стр. 3 задания):
+## rect'ы в пикселях вьюпорта; lefty зеркалит по X; sc — масштаб кнопок;
+## insets (l, t, r, b) — вырезы экрана. Никаких наложений при sc=1
+## на 19.5:9 / 20:9 / 16:9 (покрыто тестом touch_layout).
+static func touch_layout(vp: Vector2, lefty: bool, sc: float = 1.0, insets: Vector4 = Vector4.ZERO) -> Dictionary:
+	var x0 := insets.x
+	var y0 := insets.y
+	var x1 := vp.x - insets.z
+	var y1 := vp.y - insets.w
+	var u := clampf((y1 - y0) / 720.0, 0.4, 2.0)
+	# Если масштаб кнопок большой — колонка не должна достать до миникарты.
+	var stack_h := (118.0 + 84.0 + 84.0 + 76.0 + 76.0) * sc + 14.0 + 14.0 + 12.0 + 12.0 + 28.0
+	var avail := (y1 - y0) - (12.0 + 150.0 + 16.0)
+	if stack_h * u > avail and avail > 0.0:
+		u *= avail / (stack_h * u)
+	var out := {}
+	var fire := 118.0 * u * sc
+	var mid := 84.0 * u * sc
+	var small := 76.0 * u * sc
+	var fx := x1 - 20.0 * u - fire
+	var fy := y1 - 28.0 * u - fire
+	out["joystick"] = Rect2(x0 + 18.0 * u, y1 - 18.0 * u - 190.0 * u * sc, 190.0 * u * sc, 190.0 * u * sc)
+	out["fire"] = Rect2(fx, fy, fire, fire)
+	var ry := fy - 14.0 * u - mid
+	out["reload"] = Rect2(x1 - 20.0 * u - mid, ry, mid, mid)
+	var ay := ry - 14.0 * u - mid
+	out["aim"] = Rect2(x1 - 20.0 * u - mid, ay, mid, mid)
+	var cy := ay - 12.0 * u - small
+	out["crouch"] = Rect2(x1 - 20.0 * u - small, cy, small, small)
+	var ly := cy - 12.0 * u - small
+	out["flash"] = Rect2(x1 - 20.0 * u - small, ly, small, small)
+	var act := 100.0 * u * sc
+	out["action"] = Rect2(fx - 14.0 * u - act, fy + fire - act, act, act)
+	var harv_h := 64.0 * u * sc
+	out["harvest"] = Rect2(fx - 14.0 * u - act, fy - 12.0 * u - harv_h, act, harv_h)
+	var pause_s := 64.0 * u
+	var mm := 150.0 * u
+	out["pause"] = Rect2(x1 - 12.0 * u - pause_s, y0 + 12.0 * u, pause_s, pause_s)
+	out["minimap"] = Rect2(x1 - 12.0 * u - pause_s - 10.0 * u - mm, y0 + 12.0 * u, mm, mm)
+	out["menu"] = Rect2(x1 - 12.0 * u - pause_s - 10.0 * u - mm - 10.0 * u - pause_s, y0 + 12.0 * u, pause_s, pause_s)
+	if lefty:
+		for k in out.keys():
+			var r: Rect2 = out[k]
+			out[k] = Rect2(vp.x - r.position.x - r.size.x, r.position.y, r.size.x, r.size.y)
+	return out
+
+
+## Применить раскладку к живым контролам (+ сдвиги перетаскивания из сейва).
+func apply_touch_layout() -> void:
+	if _touch_ui == null:
+		return
+	var vp := get_viewport().get_visible_rect().size
+	if vp.x <= 0.0 or vp.y <= 0.0:
+		return
+	var rects := touch_layout(vp, GameState.touch_lefty, _touch_btn_scale, _safe_insets)
+	_base_rects = rects
+	var named := {
+		"joystick": _joystick, "fire": _fire_btn, "reload": _reload_btn,
+		"aim": _aim_btn, "crouch": _crouch_btn, "flash": _flash_btn,
+		"action": _action_btn, "harvest": _harvest_btn,
+		"pause": _pause_btn, "menu": _menu_btn,
+	}
+	for name in named.keys():
+		var c := named[name] as Control
+		if c == null or not is_instance_valid(c) or not rects.has(name):
+			continue
+		var r: Rect2 = rects[name]
+		c.position = r.position + _layout_delta(name)
+		c.size = r.size
+		_btns[name] = c
+	if _ring != null and rects.has("reload"):
+		var rr: Rect2 = rects["reload"]
+		_ring.position = rr.position + _layout_delta("reload")
+		_ring.size = rr.size
+	if rects.has("minimap"):
+		var mr: Rect2 = rects["minimap"]
+		if _minimap != null:
+			_minimap.position = mr.position
+			_minimap.size = mr.size
+		if _map_tap_btn != null:
+			_map_tap_btn.position = mr.position
+			_map_tap_btn.size = mr.size
+	if _menu_panel != null and rects.has("menu"):
+		var mr2: Rect2 = rects["menu"]
+		_menu_panel.reset_size()
+		if GameState.touch_lefty:
+			_menu_panel.position = Vector2(mr2.position.x, mr2.position.y + mr2.size.y + 8.0)
+		else:
+			_menu_panel.position = Vector2(mr2.position.x + mr2.size.x - _menu_panel.size.x, mr2.position.y + mr2.size.y + 8.0)
+	var fs := clampf(vp.y / 720.0, 1.0, 1.8)
+	_set_btn_font(_fire_btn, int(19.0 * fs))
+	_set_btn_font(_action_btn, int(17.0 * fs))
+	_set_btn_font(_reload_btn, int(16.0 * fs))
+	_set_btn_font(_aim_btn, int(18.0 * fs))
+	_set_btn_font(_crouch_btn, int(16.0 * fs))
+	_set_btn_font(_flash_btn, int(16.0 * fs))
+	_set_btn_font(_pause_btn, int(15.0 * fs))
+	_set_btn_font(_menu_btn, int(22.0 * fs))
+
+
+func _layout_delta(name: String) -> Vector2:
+	if GameState.touch_layout.has(name):
+		var dv: Variant = GameState.touch_layout[name]
+		if dv is Array and dv.size() == 2:
+			return Vector2(float(dv[0]), float(dv[1]))
+	return Vector2.ZERO
+
+
+func _set_btn_font(btn: Button, px: int) -> void:
+	if btn != null and is_instance_valid(btn):
+		btn.add_theme_font_size_override("font_size", px)
+
+
+## Размер сенсорных кнопок из настроек (0.8..1.35): перераскладывает всё.
 func apply_touch_button_scale(sc: float) -> void:
 	_touch_btn_scale = clampf(sc, 0.8, 1.35)
-	for b in _touch_buttons:
-		b.custom_minimum_size.y = 52.0 * _touch_btn_scale
-	if _fire_btn != null and is_instance_valid(_fire_btn):
-		var s := 108.0 * _touch_btn_scale
-		_fire_btn.offset_left = -20.0 - s
-		_fire_btn.offset_right = -20.0
-		_fire_btn.offset_top = -32.0 - s
-		_fire_btn.offset_bottom = -32.0
-		_fire_btn.custom_minimum_size = Vector2(s, s)
-	if _aim_btn != null and is_instance_valid(_aim_btn):
-		var s2 := 108.0 * _touch_btn_scale
-		_aim_btn.offset_left = -20.0 - s2
-		_aim_btn.offset_right = -20.0
-		_aim_btn.offset_top = -32.0 - s2 - 12.0 - s2
-		_aim_btn.offset_bottom = -32.0 - s2 - 12.0
-		_aim_btn.custom_minimum_size = Vector2(s2, s2)
+	apply_touch_layout()
+
+
+## Прозрачность сенсорного UI из настроек (0.4..1.0).
+func apply_touch_opacity(o: float) -> void:
+	if _touch_ui != null:
+		_touch_ui.modulate = Color(1, 1, 1, clampf(o, 0.4, 1.0))
 
 
 # ------------------------------------------------------------- сенсорный UI
@@ -1001,121 +1519,138 @@ func _build_touch_ui() -> void:
 	_touch_ui = Control.new()
 	_touch_ui.name = "TouchUI"
 	_full_rect(_touch_ui)
+	_touch_ui.set_meta("skip_safe", true)
 	_touch_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_touch_ui)
 
 	_joystick = Joystick.new()
 	_joystick.name = "Joystick"
-	_joystick.anchor_top = 1.0
-	_joystick.anchor_bottom = 1.0
-	_joystick.offset_left = 16
-	_joystick.offset_right = 196
-	_joystick.offset_top = -196
-	_joystick.offset_bottom = -16
 	_touch_ui.add_child(_joystick)
 
-	var fire_btn := _button("Огонь", true)
-	fire_btn.custom_minimum_size = Vector2(96, 96)
-	fire_btn.add_theme_font_size_override("font_size", 19)
-	fire_btn.anchor_left = 1.0
-	fire_btn.anchor_right = 1.0
-	fire_btn.anchor_top = 1.0
-	fire_btn.anchor_bottom = 1.0
-	fire_btn.offset_left = -128
-	fire_btn.offset_right = -20
-	fire_btn.offset_top = -140
-	fire_btn.offset_bottom = -32
-	_fire_btn = fire_btn
-	fire_btn.button_down.connect(_on_fire_down)
-	fire_btn.button_up.connect(_on_fire_up)
-	_touch_ui.add_child(fire_btn)
-	_touch_buttons.append(fire_btn)
+	_fire_btn = _button("Огонь", true)
+	_fire_btn.button_down.connect(_on_fire_down)
+	_fire_btn.button_up.connect(_on_fire_up)
+	_touch_ui.add_child(_fire_btn)
+	_touch_buttons.append(_fire_btn)
 
-	_harvest_btn = _button("Разделать")
-	_harvest_btn.custom_minimum_size = Vector2(96, 64)
-	_harvest_btn.anchor_left = 1.0
-	_harvest_btn.anchor_right = 1.0
-	_harvest_btn.anchor_top = 1.0
-	_harvest_btn.anchor_bottom = 1.0
-	_harvest_btn.offset_left = -240
-	_harvest_btn.offset_right = -140
-	_harvest_btn.offset_top = -140
-	_harvest_btn.offset_bottom = -32
-	_harvest_btn.button_down.connect(func() -> void: Input.action_press("harvest"))
-	_harvest_btn.button_up.connect(func() -> void: Input.action_release("harvest"))
-	_harvest_btn.visible = false
-	_touch_ui.add_child(_harvest_btn)
+	_reload_btn = _button("Перезар.")
+	_reload_btn.pressed.connect(_on_ui_click)
+	_reload_btn.pressed.connect(func() -> void: reload_requested.emit())
+	_touch_ui.add_child(_reload_btn)
+	_touch_buttons.append(_reload_btn)
+	_ring = RingOverlay.new()
+	_ring.name = "ReloadRing"
+	_ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_touch_ui.add_child(_ring)
 
 	_aim_btn = _button("Цель")
-	_aim_btn.custom_minimum_size = Vector2(96, 96)
-	_aim_btn.add_theme_font_size_override("font_size", 18)
-	_aim_btn.anchor_left = 1.0
-	_aim_btn.anchor_right = 1.0
-	_aim_btn.anchor_top = 1.0
-	_aim_btn.anchor_bottom = 1.0
-	_aim_btn.offset_left = -128
-	_aim_btn.offset_right = -20
-	_aim_btn.offset_top = -262
-	_aim_btn.offset_bottom = -152
 	_aim_btn.button_down.connect(func() -> void: aim_changed.emit(true))
 	_aim_btn.button_up.connect(func() -> void: aim_changed.emit(false))
 	_touch_ui.add_child(_aim_btn)
 	_touch_buttons.append(_aim_btn)
 
-	var column := VBoxContainer.new()
-	column.anchor_left = 1.0
-	column.anchor_right = 1.0
-	column.anchor_top = 0.5
-	column.anchor_bottom = 0.5
-	column.offset_left = -130
-	column.offset_right = -16
-	column.offset_top = -272
-	column.offset_bottom = 272
-	column.add_theme_constant_override("separation", 10)
-	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_touch_ui.add_child(column)
+	_crouch_btn = _button("Присед")
+	_crouch_btn.pressed.connect(_on_ui_click)
+	_crouch_btn.pressed.connect(func() -> void: crouch_requested.emit())
+	_touch_ui.add_child(_crouch_btn)
+	_touch_buttons.append(_crouch_btn)
 
-	var defs: Array = [
-		["Оружие", "weapon"],
-		["Магазин", "shop"],
-		["Дом", "village"],
-		["Машина", "car"],
-		["Пауза", "pause"],
-		["Присед", "crouch"],
-		["Фонарь", "flash"],
-		["Карта", "map"],
-		["Приманка", "bait"],
-		["Засидка", "blind"],
-	]
-	for def in defs:
-		var b := _button(def[0])
-		b.custom_minimum_size = Vector2(0, 52)
-		b.pressed.connect(_on_ui_click)
+	_flash_btn = _button("Фонарь")
+	_flash_btn.pressed.connect(_on_ui_click)
+	_flash_btn.pressed.connect(func() -> void: flashlight_requested.emit())
+	_touch_ui.add_child(_flash_btn)
+	_touch_buttons.append(_flash_btn)
+
+	_action_btn = _button("Действие", true)
+	_action_btn.pressed.connect(_on_ui_click)
+	_action_btn.pressed.connect(_on_action_pressed)
+	_action_btn.visible = false
+	_touch_ui.add_child(_action_btn)
+	_touch_buttons.append(_action_btn)
+
+	_harvest_btn = _button("Разделать")
+	_harvest_btn.button_down.connect(func() -> void: Input.action_press("harvest"))
+	_harvest_btn.button_up.connect(func() -> void: Input.action_release("harvest"))
+	_harvest_btn.visible = false
+	_touch_ui.add_child(_harvest_btn)
+	_touch_buttons.append(_harvest_btn)
+
+	_pause_btn = _button("Пауза")
+	_pause_btn.pressed.connect(_on_ui_click)
+	_pause_btn.pressed.connect(func() -> void: pause_requested.emit())
+	_touch_ui.add_child(_pause_btn)
+	_touch_buttons.append(_pause_btn)
+
+	_menu_btn = _button("Ещё")
+	_menu_btn.pressed.connect(_on_ui_click)
+	_menu_btn.pressed.connect(_toggle_menu_panel)
+	_touch_ui.add_child(_menu_btn)
+	_touch_buttons.append(_menu_btn)
+
+	# Выпадающее меню редких действий (этап 1: приманка/засидка/оружие не висят постоянно).
+	_menu_panel = PanelContainer.new()
+	_menu_panel.name = "MoreMenu"
+	_menu_panel.add_theme_stylebox_override("panel", _sb(COL_PANEL, 14, Color(1, 1, 1, 0.10), 1, 12.0))
+	var mv := VBoxContainer.new()
+	mv.add_theme_constant_override("separation", 8)
+	_menu_panel.add_child(mv)
+	var menu_defs: Array = [["Оружие", "weapon"], ["Приманка", "bait"], ["Засидка", "blind"], ["Дом", "village"]]
+	for def in menu_defs:
+		var mb := _button(def[0])
+		mb.custom_minimum_size = Vector2(210, 56)
+		mb.pressed.connect(_on_ui_click)
 		match def[1]:
 			"weapon":
-				b.pressed.connect(func() -> void: weapon_requested.emit())
-			"shop":
-				b.pressed.connect(func() -> void: shop_requested.emit())
-			"village":
-				b.pressed.connect(func() -> void: village_requested.emit())
-			"car":
-				b.pressed.connect(func() -> void: car_requested.emit())
-			"pause":
-				b.pressed.connect(func() -> void: pause_requested.emit())
-			"crouch":
-				b.pressed.connect(func() -> void: crouch_requested.emit())
-			"flash":
-				b.pressed.connect(func() -> void: flashlight_requested.emit())
-			"map":
-				b.pressed.connect(func() -> void: toggle_bigmap())
+				mb.pressed.connect(func() -> void: weapon_requested.emit())
 			"bait":
-				b.pressed.connect(func() -> void: bait_requested.emit())
+				mb.pressed.connect(func() -> void: bait_requested.emit())
 			"blind":
-				b.pressed.connect(func() -> void: blind_requested.emit())
-		column.add_child(b)
-		_touch_buttons.append(b)
+				mb.pressed.connect(func() -> void: blind_requested.emit())
+			"village":
+				mb.pressed.connect(func() -> void: village_requested.emit())
+		mb.pressed.connect(func() -> void: _menu_panel.visible = false)
+		mv.add_child(mb)
+	_menu_panel.visible = false
+	_touch_ui.add_child(_menu_panel)
+
+	# Тап по миникарте открывает большую карту (прозрачная кнопка поверх).
+	_map_tap_btn = Button.new()
+	_map_tap_btn.name = "MapTap"
+	_map_tap_btn.focus_mode = Control.FOCUS_NONE
+	var empty := StyleBoxEmpty.new()
+	_map_tap_btn.add_theme_stylebox_override("normal", empty)
+	_map_tap_btn.add_theme_stylebox_override("hover", empty)
+	_map_tap_btn.add_theme_stylebox_override("pressed", empty)
+	_map_tap_btn.add_theme_stylebox_override("focus", empty)
+	_map_tap_btn.pressed.connect(func() -> void: toggle_bigmap())
+	_touch_ui.add_child(_map_tap_btn)
+	_touch_buttons.append(_map_tap_btn)
 
 	_touch_ui.visible = false
+
+
+func _toggle_menu_panel() -> void:
+	if _menu_panel == null:
+		return
+	_menu_panel.visible = not _menu_panel.visible
+	if _menu_panel.visible:
+		apply_touch_layout()
+
+
+## Режим перетаскивания кнопок (настройка в паузе): кнопки не нажимаются,
+## ведём их пальцем; TouchUI виден поверх паузы, пока режим включён.
+func _set_drag_mode(on: bool) -> void:
+	_drag_mode = on
+	if on and _menu_panel != null:
+		_menu_panel.visible = false
+	var mf := Control.MOUSE_FILTER_IGNORE if on else Control.MOUSE_FILTER_STOP
+	for b in _touch_buttons:
+		if is_instance_valid(b):
+			(b as Control).mouse_filter = mf
+	if _joystick != null:
+		_joystick.mouse_filter = mf
+	_refresh_touch()
+	_refresh_setting_buttons()
 
 
 # --------------------------------------------------------------------- меню
@@ -1123,6 +1658,7 @@ func _build_touch_ui() -> void:
 func _make_menu() -> Dictionary:
 	var root := Control.new()
 	_full_rect(root)
+	root.set_meta("skip_safe", true)
 	root.mouse_filter = Control.MOUSE_FILTER_STOP
 	var dim := ColorRect.new()
 	dim.color = Color(0.03, 0.05, 0.04, 0.72)
@@ -1173,6 +1709,13 @@ func _add_slider_row(parent: VBoxContainer, text: String, minv: float, maxv: flo
 	row.add_child(sl)
 	parent.add_child(row)
 	return sl
+
+
+func _refresh_setting_buttons() -> void:
+	if _lefty_btn != null and is_instance_valid(_lefty_btn):
+		_lefty_btn.text = "Левша: вкл" if GameState.touch_lefty else "Левша: выкл"
+	if _drag_btn != null and is_instance_valid(_drag_btn):
+		_drag_btn.text = "Перетаскивание кнопок: вкл" if _drag_mode else "Перетаскивание кнопок: выкл"
 
 
 func _build_menus() -> void:
@@ -1267,11 +1810,51 @@ func _build_menus() -> void:
 		Sfx.set_volumes(GameState.vol_master, GameState.vol_sfx, GameState.vol_music)
 		if commit:
 			GameState.save())
-	_add_slider_row(pv, "Размер сенсорных кнопок", 0.8, 1.35, GameState.touch_btn_scale, func(v: float, commit: bool) -> void:
+	_size_slider = _add_slider_row(pv, "Размер сенсорных кнопок", 0.8, 1.35, GameState.touch_btn_scale, func(v: float, commit: bool) -> void:
 		GameState.touch_btn_scale = v
 		apply_touch_button_scale(v)
 		if commit:
 			GameState.save())
+	_opacity_slider = _add_slider_row(pv, "Прозрачность кнопок", 0.4, 1.0, GameState.touch_opacity, func(v: float, commit: bool) -> void:
+		GameState.touch_opacity = v
+		apply_touch_opacity(v)
+		if commit:
+			GameState.save())
+	_lefty_btn = _button("Левша: выкл")
+	_lefty_btn.pressed.connect(_on_ui_click)
+	_lefty_btn.pressed.connect(func() -> void:
+		GameState.touch_lefty = not GameState.touch_lefty
+		apply_touch_layout()
+		GameState.save()
+		_refresh_setting_buttons())
+	pv.add_child(_lefty_btn)
+	_drag_btn = _button("Перетаскивание кнопок: выкл")
+	_drag_btn.pressed.connect(_on_ui_click)
+	_drag_btn.pressed.connect(func() -> void: _set_drag_mode(not _drag_mode))
+	pv.add_child(_drag_btn)
+	var reset_btns := _button("Сбросить расположение кнопок")
+	reset_btns.pressed.connect(_on_ui_click)
+	reset_btns.pressed.connect(func() -> void:
+		GameState.touch_layout.clear()
+		GameState.touch_btn_scale = 1.0
+		GameState.touch_opacity = 1.0
+		GameState.touch_lefty = false
+		apply_touch_button_scale(1.0)
+		apply_touch_opacity(1.0)
+		if _size_slider != null:
+			_size_slider.set_value_no_signal(1.0)
+		if _opacity_slider != null:
+			_opacity_slider.set_value_no_signal(1.0)
+		GameState.touch_layout.clear()
+		apply_touch_layout()
+		GameState.save()
+		_refresh_setting_buttons()
+		toast("Кнопки сброшены к схеме по умолчанию", 2.0))
+	pv.add_child(reset_btns)
+	var shots_btn := _button("Точки съёмки А/Б/В (эталон)")
+	shots_btn.pressed.connect(_on_ui_click)
+	shots_btn.pressed.connect(func() -> void: screenshot_points_requested.emit())
+	pv.add_child(shots_btn)
 	_sound_buttons.append(p_sound)
 	var help_btn := _button("Справка")
 	help_btn.pressed.connect(_on_ui_click)
