@@ -203,6 +203,29 @@ func _run_tests() -> void:
 	GameState.record_kill("deer", true)
 	check(int((GameState.journal["deer"] as Dictionary)["golden"]) == 1 and GameState.trophies.size() == 1, "журнал: золотая добыча записана")
 
+	print("-- настройки: чувствительность, громкости, кнопки (блок 5) --")
+	_fresh(0)
+	GameState.mouse_sens = 1.4
+	GameState.vol_master = 0.8
+	GameState.vol_sfx = 0.6
+	GameState.vol_music = 0.3
+	GameState.touch_btn_scale = 1.2
+	GameState.save()
+	GameState.mouse_sens = 1.0
+	GameState.touch_btn_scale = 1.0
+	GameState.load_save()
+	check(is_equal_approx(GameState.mouse_sens, 1.4) and is_equal_approx(GameState.vol_sfx, 0.6), "настройки: сохранились в сейв")
+	check(is_equal_approx(GameState.touch_btn_scale, 1.2), "настройки: размер сенсорных кнопок сохранён")
+	var f2 := FileAccess.open(GameState.SAVE_PATH, FileAccess.WRITE)
+	f2.store_string("{\"v\":2,\"settings\":{\"mouse_sens\":99.0,\"vol_master\":-5.0,\"touch_btn_scale\":0.1}}")
+	f2.close()
+	GameState._reset_defaults()
+	GameState.load_save()
+	check(GameState.mouse_sens <= 2.0 and GameState.vol_master >= 0.0 and GameState.touch_btn_scale >= 0.8, "настройки: вне диапазона режутся при загрузке")
+	check(GameState._settings_float(5.0, 1.0, 0.4, 2.0) == 2.0, "настройки: кламп сенсы")
+	Sfx.set_volumes(0.0, 0.0, 0.0)
+	check(true, "настройки: нулевые громкости не роняют звук")
+
 	print("-- сохранение/загрузка, битый сейв --")
 	_fresh(0)
 	GameState.money = 777

@@ -15,6 +15,12 @@ signal weapon_requested
 signal shop_requested
 signal village_requested
 signal car_requested
+signal crouch_requested
+signal flashlight_requested
+## Сенсорная кнопка «Цель» зажата/отпущена (main -> Weapon.set_aiming).
+signal aim_changed(on: bool)
+## Большая карта открыта/закрыта (main глушит сенсорный джойстик).
+signal bigmap_toggled(open: bool)
 signal look_delta(delta_rad: Vector2)
 
 const RES_FONT := "res://assets/fonts/Montserrat-Regular.ttf"
@@ -65,6 +71,15 @@ var _look_id: int = -1
 var _cache_weapon_name: String = ""
 var _cache_ammo_text: String = ""
 var _minimap: Minimap
+## --- блок 5: большая карта, кнопки, safe area
+var _fire_btn: Button
+var _aim_btn: Button
+var _touch_btn_scale: float = 1.0
+var _bigmap: BigMap
+var _bigmap_root: Control
+var _bigmap_open: bool = false
+var _last_points: Array = []
+var _last_player_pos := Vector3.ZERO
 
 
 class Joystick:
@@ -149,6 +164,10 @@ func _ready() -> void:
 	_build_hud()
 	_build_touch_ui()
 	_build_menus()
+	_build_bigmap()
+	apply_touch_button_scale(GameState.touch_btn_scale)
+	_apply_safe_area()
+	get_viewport().size_changed.connect(_apply_safe_area)
 	if _joystick != null:
 		_joystick.use_mouse = force_touch_ui
 	show_start()
@@ -184,6 +203,9 @@ class Minimap:
 					draw_rect(Rect2(c - Vector2(3.5, 3.5), Vector2(7, 7)), Color(0.878, 0.643, 0.294), true)
 				"car":
 					draw_rect(Rect2(c - Vector2(3, 3), Vector2(6, 6)), Color(0.45, 0.80, 1.0), true)
+				"dog_target":
+					draw_circle(c, 4.2, Color(1.0, 0.85, 0.25, 0.35))
+					draw_arc(c, 4.2, 0.0, TAU, 20, Color(1.0, 0.85, 0.25), 1.6, true)
 				_:
 					var col := Color(0.815, 0.902, 0.690)
 					if bool(pt.get("aggressive", false)):
@@ -193,6 +215,52 @@ class Minimap:
 			var pc := _map(player_pos)
 			draw_circle(pc, 4.0, Color(0.545, 0.831, 0.314))
 			draw_arc(pc, 4.0, 0.0, TAU, 20, Color(1, 1, 1, 0.9), 1.5, true)
+
+
+class BigMap:
+	extends Control
+	## Большая карта (N / кнопка «Карта»): вся карта 400x400 м, те же точки,
+	## что у миникарты, сетка 100 м и легенда. Данные — из set_minimap.
+	var player_pos := Vector3.ZERO
+	var points: Array = []
+	var show_player: bool = false
+
+	func _map(p: Vector3) -> Vector2:
+		return Vector2((p.x + 200.0) / 400.0 * size.x, (p.z + 200.0) / 400.0 * size.y)
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0.04, 0.07, 0.05, 0.92), true)
+		draw_rect(Rect2(Vector2.ZERO, size), Color(1, 1, 1, 0.35), false, 2.0)
+		for i in range(1, 4):
+			var gx := float(i) * size.x / 4.0
+			var gz := float(i) * size.y / 4.0
+			draw_line(Vector2(gx, 0), Vector2(gx, size.y), Color(1, 1, 1, 0.10), 1.0)
+			draw_line(Vector2(0, gz), Vector2(size.x, gz), Color(1, 1, 1, 0.10), 1.0)
+		for pt in points:
+			var kind := String(pt.get("kind", "animal"))
+			var pos: Vector3 = pt.get("pos", Vector3.ZERO)
+			var c := _map(pos)
+			match kind:
+				"shop":
+					draw_rect(Rect2(c - Vector2(6, 6), Vector2(12, 12)), Color(0.878, 0.643, 0.294), true)
+				"car":
+					draw_rect(Rect2(c - Vector2(5, 5), Vector2(10, 10)), Color(0.45, 0.80, 1.0), true)
+				"dog_target":
+					draw_circle(c, 9.0, Color(1.0, 0.85, 0.25, 0.35))
+					draw_arc(c, 9.0, 0.0, TAU, 24, Color(1.0, 0.85, 0.25), 2.4, true)
+				_:
+					var col := Color(0.815, 0.902, 0.690)
+					if bool(pt.get("aggressive", false)):
+						col = Color(0.878, 0.337, 0.247)
+					draw_circle(c, 4.5, col)
+		if show_player:
+			var pc := _map(player_pos)
+			draw_circle(pc, 7.0, Color(0.545, 0.831, 0.314))
+			draw_arc(pc, 7.0, 0.0, TAU, 24, Color(1, 1, 1, 0.9), 2.0, true)
+		var font := get_theme_default_font()
+		if font != null:
+			draw_string(font, Vector2(10, size.y - 36.0), "Оранжевый квадрат — магазин, синий — машина,", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.85))
+			draw_string(font, Vector2(10, size.y - 14.0), "точки — звери (красные — опасные), жёлтый круг — цель собаки", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 0.85))
 
 
 # -------------------------------------------------------------- сенсорный обзор
@@ -265,12 +333,18 @@ func set_touch_ui_blocked(value: bool) -> void:
 
 
 func set_minimap(player_position: Vector3, minimap_points: Array, show: bool = true) -> void:
-	if _minimap == null:
-		return
-	_minimap.player_pos = player_position
-	_minimap.points = minimap_points
-	_minimap.show_player = show
-	_minimap.queue_redraw()
+	_last_player_pos = player_position
+	_last_points = minimap_points
+	if _minimap != null:
+		_minimap.player_pos = player_position
+		_minimap.points = minimap_points
+		_minimap.show_player = show
+		_minimap.queue_redraw()
+	if _bigmap != null and _bigmap_root != null and _bigmap_root.visible:
+		_bigmap.player_pos = player_position
+		_bigmap.points = minimap_points
+		_bigmap.show_player = show
+		_bigmap.queue_redraw()
 
 
 func set_sound_label(text: String) -> void:
@@ -666,8 +740,98 @@ func _build_hud() -> void:
 
 func _controls_text() -> String:
 	if touch_mode:
-		return "Джойстик слева — движение (до края — бег), свайп справа — обзор.\n«Огонь» — выстрел, «Оружие» — смена ствола, «Пауза» — меню."
-	return "WASD — движение · Shift — бег · мышь — обзор\nЛКМ — выстрел · 1/2/3 — оружие · B — магазин\nV — деревня · F — машина · H — справка · Esc — пауза\nF9 — скриншот (сохраняется в папку скриншотов)"
+		return "Джойстик слева — движение (до края — бег), свайп справа — обзор.\n«Огонь» — выстрел, «Цель» — прицеливание, «Присед» — тихо подобраться."
+	return "WASD — движение · Shift — бег · мышь — обзор · ПКМ — прицеливание\nЛКМ — выстрел · 1/2/3 — оружие · R — перезарядка · B — магазин\nV — деревня · F — машина · C — присед · T — фонарь · N — карта\nH — справка · Esc — пауза · F9 — скриншот"
+
+
+## Большая карта: затемнение + карта во весь экран с полями + кнопка закрытия.
+func _build_bigmap() -> void:
+	_bigmap_root = Control.new()
+	_bigmap_root.name = "BigMapRoot"
+	_full_rect(_bigmap_root)
+	_bigmap_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.03, 0.02, 0.55)
+	_full_rect(dim)
+	_bigmap_root.add_child(dim)
+	_bigmap = BigMap.new()
+	_bigmap.name = "BigMap"
+	_bigmap.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_bigmap.offset_left = 56.0
+	_bigmap.offset_top = 48.0
+	_bigmap.offset_right = -56.0
+	_bigmap.offset_bottom = -88.0
+	_bigmap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bigmap_root.add_child(_bigmap)
+	var close_btn := _button("Закрыть карту (N)", true)
+	close_btn.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	close_btn.offset_left = -115.0
+	close_btn.offset_right = 115.0
+	close_btn.offset_top = -68.0
+	close_btn.offset_bottom = -14.0
+	close_btn.pressed.connect(_on_ui_click)
+	close_btn.pressed.connect(func() -> void: toggle_bigmap())
+	_bigmap_root.add_child(close_btn)
+	_bigmap_root.visible = false
+	add_child(_bigmap_root)
+
+
+## Переключить большую карту (N / сенсорная «Карта»); main глушит джойстик.
+func toggle_bigmap() -> void:
+	if _bigmap_root == null:
+		return
+	_bigmap_open = not _bigmap_open
+	_bigmap_root.visible = _bigmap_open
+	if _bigmap_open and _bigmap != null:
+		_bigmap.player_pos = _last_player_pos
+		_bigmap.points = _last_points
+		_bigmap.show_player = true
+		_bigmap.queue_redraw()
+	bigmap_toggled.emit(_bigmap_open)
+
+
+func is_bigmap_open() -> bool:
+	return _bigmap_open
+
+
+## Вырезы экрана: все полноэкранные корни HUD сдвигаем внутрь safe area.
+func _apply_safe_area() -> void:
+	var win := get_viewport().get_visible_rect().size
+	if win.x <= 0.0 or win.y <= 0.0:
+		return
+	var safe := DisplayServer.get_display_safe_area()
+	var l := clampf(float(safe.position.x), 0.0, win.x)
+	var t := clampf(float(safe.position.y), 0.0, win.y)
+	var r := clampf(float(safe.position.x + safe.size.x), 0.0, win.x)
+	var b := clampf(float(safe.position.y + safe.size.y), 0.0, win.y)
+	for c in get_children():
+		if c is Control:
+			var ctl := c as Control
+			ctl.offset_left = l
+			ctl.offset_top = t
+			ctl.offset_right = -(win.x - r)
+			ctl.offset_bottom = -(win.y - b)
+
+
+## Размер сенсорных кнопок из настроек (0.8..1.35).
+func apply_touch_button_scale(sc: float) -> void:
+	_touch_btn_scale = clampf(sc, 0.8, 1.35)
+	for b in _touch_buttons:
+		b.custom_minimum_size.y = 52.0 * _touch_btn_scale
+	if _fire_btn != null and is_instance_valid(_fire_btn):
+		var s := 108.0 * _touch_btn_scale
+		_fire_btn.offset_left = -20.0 - s
+		_fire_btn.offset_right = -20.0
+		_fire_btn.offset_top = -32.0 - s
+		_fire_btn.offset_bottom = -32.0
+		_fire_btn.custom_minimum_size = Vector2(s, s)
+	if _aim_btn != null and is_instance_valid(_aim_btn):
+		var s2 := 108.0 * _touch_btn_scale
+		_aim_btn.offset_left = -20.0 - s2
+		_aim_btn.offset_right = -20.0
+		_aim_btn.offset_top = -32.0 - s2 - 12.0 - s2
+		_aim_btn.offset_bottom = -32.0 - s2 - 12.0
+		_aim_btn.custom_minimum_size = Vector2(s2, s2)
 
 
 # ------------------------------------------------------------- сенсорный UI
@@ -700,10 +864,27 @@ func _build_touch_ui() -> void:
 	fire_btn.offset_right = -20
 	fire_btn.offset_top = -140
 	fire_btn.offset_bottom = -32
+	_fire_btn = fire_btn
 	fire_btn.button_down.connect(_on_fire_down)
 	fire_btn.button_up.connect(_on_fire_up)
 	_touch_ui.add_child(fire_btn)
 	_touch_buttons.append(fire_btn)
+
+	_aim_btn = _button("Цель")
+	_aim_btn.custom_minimum_size = Vector2(96, 96)
+	_aim_btn.add_theme_font_size_override("font_size", 18)
+	_aim_btn.anchor_left = 1.0
+	_aim_btn.anchor_right = 1.0
+	_aim_btn.anchor_top = 1.0
+	_aim_btn.anchor_bottom = 1.0
+	_aim_btn.offset_left = -128
+	_aim_btn.offset_right = -20
+	_aim_btn.offset_top = -262
+	_aim_btn.offset_bottom = -152
+	_aim_btn.button_down.connect(func() -> void: aim_changed.emit(true))
+	_aim_btn.button_up.connect(func() -> void: aim_changed.emit(false))
+	_touch_ui.add_child(_aim_btn)
+	_touch_buttons.append(_aim_btn)
 
 	var column := VBoxContainer.new()
 	column.anchor_left = 1.0
@@ -712,8 +893,8 @@ func _build_touch_ui() -> void:
 	column.anchor_bottom = 0.5
 	column.offset_left = -130
 	column.offset_right = -16
-	column.offset_top = -176
-	column.offset_bottom = 176
+	column.offset_top = -272
+	column.offset_bottom = 272
 	column.add_theme_constant_override("separation", 10)
 	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_touch_ui.add_child(column)
@@ -724,6 +905,9 @@ func _build_touch_ui() -> void:
 		["Дом", "village"],
 		["Машина", "car"],
 		["Пауза", "pause"],
+		["Присед", "crouch"],
+		["Фонарь", "flash"],
+		["Карта", "map"],
 	]
 	for def in defs:
 		var b := _button(def[0])
@@ -740,6 +924,12 @@ func _build_touch_ui() -> void:
 				b.pressed.connect(func() -> void: car_requested.emit())
 			"pause":
 				b.pressed.connect(func() -> void: pause_requested.emit())
+			"crouch":
+				b.pressed.connect(func() -> void: crouch_requested.emit())
+			"flash":
+				b.pressed.connect(func() -> void: flashlight_requested.emit())
+			"map":
+				b.pressed.connect(func() -> void: toggle_bigmap())
 		column.add_child(b)
 		_touch_buttons.append(b)
 
@@ -778,6 +968,29 @@ func _center_label(text: String, size: int, color: Color, bold: bool = false) ->
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	l.custom_minimum_size = Vector2(380, 0)
 	return l
+
+
+## Строка настройки паузы: подпись + слайдер. on_end(v, commit):
+## применение живьём при движении, сохранение в сейв — по drag_ended.
+func _add_slider_row(parent: VBoxContainer, text: String, minv: float, maxv: float, value: float, on_end: Callable) -> HSlider:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var lab := _label(text, 14, COL_MUTED)
+	lab.custom_minimum_size = Vector2(200, 0)
+	row.add_child(lab)
+	var sl := HSlider.new()
+	sl.min_value = minv
+	sl.max_value = maxv
+	sl.step = 0.05
+	sl.value = value
+	sl.custom_minimum_size = Vector2(170, 52)
+	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sl.value_changed.connect(func(v: float) -> void: on_end.call(v, false))
+	sl.drag_ended.connect(func(_c: bool) -> void: on_end.call(sl.value, true))
+	row.add_child(sl)
+	parent.add_child(row)
+	return sl
 
 
 func _build_menus() -> void:
@@ -836,6 +1049,31 @@ func _build_menus() -> void:
 	p_sound.pressed.connect(_on_ui_click)
 	p_sound.pressed.connect(func() -> void: sound_toggle_requested.emit())
 	pv.add_child(p_sound)
+	# Настройки под себя (блок 5): чувствительность, громкости, размер кнопок.
+	_add_slider_row(pv, "Чувствительность обзора", 0.4, 2.0, GameState.mouse_sens, func(v: float, commit: bool) -> void:
+		GameState.mouse_sens = v
+		if commit:
+			GameState.save())
+	_add_slider_row(pv, "Громкость общая", 0.0, 1.0, GameState.vol_master, func(v: float, commit: bool) -> void:
+		GameState.vol_master = v
+		Sfx.set_volumes(GameState.vol_master, GameState.vol_sfx, GameState.vol_music)
+		if commit:
+			GameState.save())
+	_add_slider_row(pv, "Звуки игры", 0.0, 1.0, GameState.vol_sfx, func(v: float, commit: bool) -> void:
+		GameState.vol_sfx = v
+		Sfx.set_volumes(GameState.vol_master, GameState.vol_sfx, GameState.vol_music)
+		if commit:
+			GameState.save())
+	_add_slider_row(pv, "Музыка меню", 0.0, 1.0, GameState.vol_music, func(v: float, commit: bool) -> void:
+		GameState.vol_music = v
+		Sfx.set_volumes(GameState.vol_master, GameState.vol_sfx, GameState.vol_music)
+		if commit:
+			GameState.save())
+	_add_slider_row(pv, "Размер сенсорных кнопок", 0.8, 1.35, GameState.touch_btn_scale, func(v: float, commit: bool) -> void:
+		GameState.touch_btn_scale = v
+		apply_touch_button_scale(v)
+		if commit:
+			GameState.save())
 	_sound_buttons.append(p_sound)
 	var help_btn := _button("Справка")
 	help_btn.pressed.connect(_on_ui_click)

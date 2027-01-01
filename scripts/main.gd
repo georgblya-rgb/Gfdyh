@@ -47,6 +47,10 @@ var _clear_timer: float = 75.0 ## первый дождь — через ~75 с 
 var _water_mat: BaseMaterial3D
 var _time: float = 0.0
 var _play_started_at: float = -100.0
+## Обучение новичка (блок 5): этап -1 выключено/пройдено, иначе 0..2.
+var _tut_stage: int = -1
+var _tut_timer := 0.0
+var _tut_got_meat: bool = false
 var _autosave_t: float = 0.0
 var _spawn_t: float = 0.0
 var _quality_level: String = "high"
@@ -137,6 +141,18 @@ func _ready() -> void:
 	_hud.shop_requested.connect(_open_shop)
 	_hud.village_requested.connect(_open_village)
 	_hud.car_requested.connect(_toggle_car)
+	_hud.crouch_requested.connect(func() -> void:
+		if _state == UiState.PLAYING:
+			Input.action_press("crouch"))
+	_hud.flashlight_requested.connect(func() -> void:
+		if _state == UiState.PLAYING:
+			Input.action_press("flashlight"))
+	_hud.aim_changed.connect(func(on: bool) -> void:
+		if _weapon != null:
+			_weapon.set_aiming(on))
+	_hud.bigmap_toggled.connect(func(open: bool) -> void:
+		if _hud._joystick != null:
+			_hud._joystick.enabled = not open)
 	_hud.look_delta.connect(_on_look_delta)
 
 	_shop_ui = ShopVillageUI.new()
@@ -181,6 +197,7 @@ func _ready() -> void:
 		_player.frozen = true
 		_set_animals_hold(true)
 		_hud.show_start()
+		Sfx.set_music(true)
 	else:
 		_start_screenshot_mode()
 
@@ -549,7 +566,10 @@ func _process(delta: float) -> void:
 		_hud.set_weapon(wname, ammo_text)
 		_hud.set_lock_hint(_state == UiState.PLAYING and not _hud.touch_mode \
 			and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and _screenshot_path == "")
-		_hud.set_hint(_current_hint())
+		if _tut_stage >= 0:
+			_update_tutorial(delta)
+		else:
+			_hud.set_hint(_current_hint())
 		_update_minimap()
 
 
@@ -630,11 +650,46 @@ func _current_hint() -> String:
 
 # --------------------------------------------------------- состояния игры
 
+## Обучение новичка (блок 5): этапы движение->добыча->продажа->завод.
+func _maybe_begin_tutorial() -> void:
+	if GameState.tutorial_done:
+		return
+	_tut_stage = 0
+	_tut_timer = 20.0
+	_hud.toast("Добро пожаловать! Короткое обучение — по низу экрана", 4.0)
+
+
+func _update_tutorial(delta: float) -> void:
+	_tut_timer -= delta
+	match _tut_stage:
+		0:
+			_hud.set_hint("Идите в лес (WASD/джойстик), добудьте первое мясо: ЛКМ — выстрел")
+			if _tut_got_meat or _tut_timer <= 0.0:
+				_tut_stage = 1
+				_tut_timer = 120.0
+				_hud.toast("Мясо в рюкзаке! Несите в магазин — жёлтая точка на карте, клавиша B", 4.0)
+		1:
+			_hud.set_hint("Магазин у дороги: подойдите и нажмите B / «Магазин», продайте мясо за деньги")
+			if _tut_timer <= 0.0 or GameState.money >= 80.0:
+				_tut_stage = 2
+				_tut_timer = 120.0
+				_hud.toast("Ещё выгоднее: мясо на заводе перерабатывают в колбасу (дороже)", 4.0)
+		2:
+			_hud.set_hint("Завод — у деревни (северо-запад от магазина). Откройте V / «Дом» и задайте рецепт")
+			if _tut_timer <= 0.0:
+				_tut_stage = -1
+				GameState.tutorial_done = true
+				GameState.save()
+				_hud.toast("Обучение пройдено. Охота, продажа, завод — дальше сами!", 4.0)
+
+
 func _start_game() -> void:
+	_maybe_begin_tutorial()
 	if _state != UiState.START:
 		return
 	_state = UiState.PLAYING
 	_play_started_at = _time
+	Sfx.set_music(false)
 	_hud.hide_menus()
 	_player.frozen = false
 	_set_animals_hold(false)
@@ -650,6 +705,7 @@ func _pause_game() -> void:
 	if _state != UiState.PLAYING:
 		return
 	_state = UiState.PAUSED
+	Sfx.set_music(true)
 	_player.frozen = true
 	_set_animals_hold(true)
 	GameState.save()
@@ -663,6 +719,7 @@ func _resume_game() -> void:
 		return
 	_state = UiState.PLAYING
 	_hud.hide_menus()
+	Sfx.set_music(false)
 	_set_animals_hold(false)
 	_player.frozen = _car != null and _car.driving
 	_capture_mouse()
@@ -672,6 +729,7 @@ func _open_shop() -> void:
 	if _state != UiState.PLAYING or (_car != null and _car.driving):
 		return
 	_state = UiState.SHOP
+	Sfx.set_music(true)
 	_player.frozen = true
 	_set_animals_hold(true)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -684,6 +742,7 @@ func _open_village() -> void:
 	if _state != UiState.PLAYING or (_car != null and _car.driving):
 		return
 	_state = UiState.VILLAGE
+	Sfx.set_music(true)
 	_player.frozen = true
 	_set_animals_hold(true)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -696,6 +755,7 @@ func _on_panels_closed() -> void:
 	if _state != UiState.SHOP and _state != UiState.VILLAGE:
 		return
 	_state = UiState.PLAYING
+	Sfx.set_music(false)
 	_set_animals_hold(false)
 	_player.frozen = _car != null and _car.driving
 	_hud.set_touch_ui_blocked(false)
@@ -746,6 +806,7 @@ func _reset_save() -> void:
 	_player.frozen = true
 	_set_animals_hold(true)
 	_hud.show_start()
+	Sfx.set_music(true)
 	if not _hud.touch_mode:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -979,6 +1040,7 @@ func _on_animal_died(animal: Animal, meat_added: int) -> void:
 	_animals.erase(animal)
 	if _hero_deer == animal:
 		_hero_deer = null
+	_tut_got_meat = true
 
 
 func _hero_animal() -> Animal:
@@ -1070,6 +1132,8 @@ func _toggle_car() -> void:
 		return
 	if _car.driving:
 		_car.exit_to_player()
+		_player.global_position = _car.find_exit_position(_player.global_position)
+		_player.velocity = Vector3.ZERO
 		_weapon.visible = true
 	elif GameState.has_car and _car.is_player_near(5.0):
 		_car.enter()
