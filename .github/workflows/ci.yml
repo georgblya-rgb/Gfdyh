@@ -1,0 +1,174 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.8-stable"
+
+jobs:
+  test:
+    name: Import + tests + bot
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Godot editor
+        run: |
+          mkdir -p /tmp/godot
+          curl -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          chmod +x "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          echo "GODOT=/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
+
+      - name: Version + headless import
+        run: |
+          set -o pipefail
+          "$GODOT" --headless --version
+          "$GODOT" --headless --path . --import 2>&1 | tee import.log
+
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          timeout 600 "$GODOT" --headless --path . res://tests/test_runner.tscn 2>&1 | tee tests.log
+
+      - name: Bot (full cycle)
+        run: |
+          set -o pipefail
+          timeout 600 "$GODOT" --headless --path . res://tests/test_runner.tscn -- --bot 2>&1 | tee bot.log
+
+      - name: Fail on script errors in logs
+        if: always()
+        run: |
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" tests.log bot.log import.log 2>/dev/null; then
+            echo "::error::Script errors found in logs"
+            exit 1
+          fi
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: "*.log"
+          if-no-files-found: ignore
+
+  export:
+    name: Export debug APK + Windows
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-34 platforms;android-35 build-tools;34.0.0 build-tools;35.0.0"
+
+      - name: Download Godot + export templates
+        run: |
+          mkdir -p /tmp/godot
+          curl -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          chmod +x "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          echo "GODOT=/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
+          curl -fsSL -o /tmp/templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          VER=$("/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" --headless --version | head -n1 | cut -d. -f1,2)
+          echo "Templates version dir: $VER"
+          mkdir -p "$HOME/.local/share/godot/export_templates/$VER"
+          unzip -q /tmp/templates.tpz -d /tmp/tpz
+          cp -r /tmp/tpz/templates/* "$HOME/.local/share/godot/export_templates/$VER/"
+
+      - name: Configure editor settings (Android SDK path) + debug keystore
+        run: |
+          set -o pipefail
+          "$GODOT" --headless --editor --path . --quit 2>&1 | tee editor.log || true
+          SDK_PATH="$(dirname "$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n1)")"
+          SDK_ROOT="$(cd "$SDK_PATH/.." && pwd)"
+          echo "SDK_ROOT=$SDK_ROOT"
+          python3 - "$SDK_ROOT" <<'PY'
+          import glob, os, sys
+          sdk = sys.argv[1]
+          files = glob.glob(os.path.expanduser("~/.local/share/godot/editor_settings-*.tres")) + \
+                  glob.glob(os.path.expanduser("~/.config/godot/editor_settings-*.tres"))
+          print("editor settings files:", files)
+          key = "export/android/android_sdk_path"
+          for path in files:
+              text = open(path, encoding="utf-8").read()
+              if key in text:
+                  print(path, "already has sdk path")
+                  continue
+              line = '%s = "%s"\n' % (key, sdk)
+              if "[resource]" in text:
+                  text = text.replace("[resource]", "[resource]\n" + line, 1)
+              else:
+                  text += line
+              open(path, "w", encoding="utf-8").write(text)
+              print(path, "patched")
+          PY
+          keytool -genkeypair -v -keystore /tmp/debug.keystore -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" 2>&1 | tail -n 2
+          python3 - <<'PY'
+          p = "export_presets.cfg"
+          s = open(p, encoding="utf-8").read()
+          repl = {
+              "keystore/debug": 'keystore/debug="/tmp/debug.keystore"',
+              "keystore/debug_password": 'keystore/debug_password="android"',
+              "keystore/debug_user": 'keystore/debug_user="androiddebugkey"',
+          }
+          for k, v in repl.items():
+              lines = s.splitlines()
+              done = False
+              for i, ln in enumerate(lines):
+                  if ln.startswith(k + "="):
+                      lines[i] = v
+                      done = True
+              if not done:
+                  lines.append(v)
+              s = "\n".join(lines) + "\n"
+          open(p, "w", encoding="utf-8").write(s)
+          print("preset keystore patched")
+          PY
+
+      - name: Export Android debug APK
+        run: |
+          set -o pipefail
+          mkdir -p build/android
+          "$GODOT" --headless --path . --import 2>&1 | tail -n 5
+          "$GODOT" --headless --path . --export-debug "Android" build/android/hunt3d-debug.apk 2>&1 | tee export-android.log
+
+      - name: Export Windows
+        run: |
+          set -o pipefail
+          mkdir -p build/windows
+          "$GODOT" --headless --path . --export-release "Windows Desktop" build/windows/Ohota3D.exe 2>&1 | tee export-windows.log
+
+      - name: Upload builds
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: builds
+          path: |
+            build/android/hunt3d-debug.apk
+            build/windows/Ohota3D.exe
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload export logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: export-logs
+          path: "*.log"
+          if-no-files-found: ignore
