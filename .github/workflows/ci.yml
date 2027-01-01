@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      emulator_flags:
+        description: "features.cfg для эмулятора, напр. 'animal_models=false pbr=false glow=false' (пусто = все вкл)"
+        required: false
+        default: ""
 
 env:
   GODOT_VERSION: "4.8-stable"
@@ -297,3 +302,171 @@ jobs:
           name: export-logs
           path: "*.log"
           if-no-files-found: ignore
+
+  emulator:
+    name: Emulator boot check (x86_64)
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      FEATURE_FLAGS_INPUT: ${{ inputs.emulator_flags }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK (build-tools for apksigner)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools build-tools;34.0.0 build-tools;35.0.0"
+
+      - name: Download Godot + export templates
+        run: |
+          mkdir -p /tmp/godot
+          curl -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          chmod +x "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          echo "GODOT=/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
+          curl -fsSL -o /tmp/templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          VER="${GODOT_VERSION/-stable/.stable}"
+          mkdir -p "$HOME/.local/share/godot/export_templates/$VER"
+          unzip -q /tmp/templates.tpz -d /tmp/tpz
+          if [ -d /tmp/tpz/templates ]; then
+            cp -r /tmp/tpz/templates/* "$HOME/.local/share/godot/export_templates/$VER/"
+          else
+            cp -r /tmp/tpz/* "$HOME/.local/share/godot/export_templates/$VER/"
+          fi
+
+      - name: Editor settings (SDK path) + debug keystore into presets
+        run: |
+          set -o pipefail
+          "$GODOT" --headless --editor --path . --quit 2>&1 | tail -n 3 || true
+          SDK_PATH="$(dirname "$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n1)")"
+          SDK_ROOT="$(cd "$SDK_PATH/.." && pwd)"
+          python3 - "$SDK_ROOT" <<'PY'
+          import glob, os, sys
+          sdk = sys.argv[1]
+          files = glob.glob(os.path.expanduser("~/.local/share/godot/editor_settings-*.tres")) + glob.glob(os.path.expanduser("~/.config/godot/editor_settings-*.tres"))
+          key = "export/android/android_sdk_path"
+          for path in files:
+              text = open(path, encoding="utf-8").read()
+              if key in text:
+                  continue
+              line = '%s = "%s"\n' % (key, sdk)
+              if "[resource]" in text:
+                  text = text.replace("[resource]", "[resource]\n" + line, 1)
+              else:
+                  text += line
+              open(path, "w", encoding="utf-8").write(text)
+          PY
+          cp debug.keystore /tmp/debug.keystore
+          python3 - <<'PY'
+          p = "export_presets.cfg"
+          s = open(p, encoding="utf-8").read()
+          repl = {
+              "keystore/debug": 'keystore/debug="/tmp/debug.keystore"',
+              "keystore/debug_password": 'keystore/debug_password="android"',
+              "keystore/debug_user": 'keystore/debug_user="androiddebugkey"',
+          }
+          for k, v in repl.items():
+              lines = s.splitlines()
+              for i, ln in enumerate(lines):
+                  if ln.startswith(k + "="):
+                      lines[i] = v
+              s = "\n".join(lines) + "\n"
+          open(p, "w", encoding="utf-8").write(s)
+          print("preset keystore patched (all presets)")
+          PY
+
+      - name: Stamp version + apply emulator feature flags
+        run: |
+          python3 - <<PY
+          import os, re
+          run = os.environ.get("GITHUB_RUN_NUMBER", "0")
+          p = "export_presets.cfg"; s = open(p, encoding="utf-8").read()
+          s = re.sub(r"version/code=\d+", "version/code=" + run, s, count=1)
+          s = re.sub(r'version/name="[^"]*"', 'version/name="0.2.0.' + run + '"', s, count=1)
+          open(p, "w", encoding="utf-8").write(s)
+          # Dispatch-вход: "animal_models=false pbr=false" -> features.cfg.
+          flags = os.environ.get("FEATURE_FLAGS_INPUT", "").strip()
+          if flags:
+              lines = ["[features]"]
+              for tok in flags.split():
+                  if "=" in tok:
+                      k, v = tok.split("=", 1)
+                      if k == "animals":
+                          k = "animal_models"
+                      lines.append("%s=%s" % (k, v))
+              open("features.cfg", "w", encoding="utf-8").write("\n".join(lines) + "\n")
+              print("features.cfg baked:", flags)
+          else:
+              print("features.cfg: repo defaults (all on)")
+          PY
+
+      - name: Export x86_64 APK for emulator
+        run: |
+          set -o pipefail
+          mkdir -p build/android-x86
+          "$GODOT" --headless --path . --import 2>&1 | tail -n 3
+          "$GODOT" --headless --path . --export-debug "Android Emulator" build/android-x86/hunt3d-x86.apk 2>&1 | tee export-x86.log | tail -n 20
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
+          "$BT/zipalign" -f 4 build/android-x86/hunt3d-x86.apk build/android-x86/hunt3d-x86-aligned.apk
+          "$BT/apksigner" sign --ks /tmp/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out build/android-x86/Ohota3D-x86.apk build/android-x86/hunt3d-x86-aligned.apk
+          "$BT/apksigner" verify --print-certs build/android-x86/Ohota3D-x86.apk | tee sign-x86.log
+
+      - name: Boot on emulator 60s, capture screen + logcat + boot.log
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: |
+            adb install -r build/android-x86/Ohota3D-x86.apk
+            adb shell monkey -p ru.hunt3d.village -c android.intent.category.LAUNCHER 1 || true
+            sleep 60
+            adb shell pidof ru.hunt3d.village > pid.txt || echo "NOT_RUNNING" > pid.txt
+            cat pid.txt
+            adb exec-out screencap -p > emulator-screen.png || true
+            adb shell cat /sdcard/Android/data/ru.hunt3d.village/files/boot.log > boot.log || true
+            adb logcat -d > logcat.txt || true
+            echo "--- boot.log ---"; cat boot.log || true
+
+      - name: Fail if app crashed or never reached menu
+        if: always()
+        run: |
+          set -o pipefail
+          fail=0
+          echo "== pid:"; cat pid.txt 2>/dev/null || echo MISSING
+          grep -q NOT_RUNNING pid.txt 2>/dev/null && { echo "::error::process not running after 60s"; fail=1; }
+          if [ -f boot.log ]; then
+            echo "== boot.log:"; cat boot.log
+            grep -q MENU_OK boot.log || { echo "::error::MENU_OK not in boot.log - app did not reach menu"; fail=1; }
+          else
+            echo "::error::boot.log missing - app never wrote it (crashed very early?)"; fail=1
+          fi
+          if [ -f logcat.txt ]; then
+            hits=$(grep -E "FATAL EXCEPTION|signal 11|SIGSEGV|SIGABRT|SCRIPT ERROR|OutOfMemoryError|lowmemorykiller.*ru.hunt3d" logcat.txt | head -n 10 || true)
+            if [ -n "$hits" ]; then echo "::error::fatal lines in logcat:"; echo "$hits"; fail=1; fi
+          fi
+          if [ "$fail" = 1 ]; then exit 1; fi
+          echo "emulator boot OK"
+
+      - name: Upload emulator diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-diagnostics-${{ github.run_number }}
+          path: |
+            logcat.txt
+            boot.log
+            emulator-screen.png
+            pid.txt
+            sign-x86.log
+          if-no-files-found: ignore
+          retention-days: 30

@@ -38,6 +38,10 @@ static func path_x(z: float) -> float:
 	return 3.0 * sin(z * 0.02)
 
 
+## Флаг краш-фикса (FeatureFlags): детальный шум и овраг этапа 3.
+static var use_detail_noise: bool = true
+
+
 static func height_at(x: float, z: float) -> float:
 	var h: float = 1.7 * sin(x * 0.021 + 1.7) * cos(z * 0.017 - 0.6)
 	h += 1.05 * sin(x * 0.043 - 0.8) * sin(z * 0.038 + 2.1)
@@ -68,8 +72,8 @@ static func height_at(x: float, z: float) -> float:
 		flat = maxf(flat, (1.0 - smoothstep(2.5, 7.0, pd)) * 0.8)
 	# Этап 3 (2.1): мелкий детальный шум с фиксированным seed — кочки;
 	# глушится на площадках/тропинке/озере. Овраг-плавная ложбина на севере.
-	var detail: float = (_noise2(x * 0.09, z * 0.09) * 0.55 + _noise2(x * 0.33 + 40.0, z * 0.33) * 0.22) * (1.0 - lake_k)
-	var gully: float = exp(-pow((z + 85.0 - 14.0 * sin(x * 0.018 + 1.2)) / 9.0, 2.0)) * 1.1
+	var detail: float = (_noise2(x * 0.09, z * 0.09) * 0.55 + _noise2(x * 0.33 + 40.0, z * 0.33) * 0.22) * (1.0 - lake_k) if use_detail_noise else 0.0
+	var gully: float = (exp(-pow((z + 85.0 - 14.0 * sin(x * 0.018 + 1.2)) / 9.0, 2.0)) * 1.1) if use_detail_noise else 0.0
 	h = h * (1.0 - flat) + (detail - gully) * (1.0 - flat)
 	return h
 

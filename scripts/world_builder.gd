@@ -86,6 +86,8 @@ func _tex(path: String) -> Texture2D:
 
 ## Этап 3 (2.2): PBR-карты (normal/roughness) к материалу, если файлы есть.
 func _apply_pbr(m: StandardMaterial3D, base: String, normal_scale: float = 0.7) -> void:
+	if not FeatureFlags.pbr:
+		return
 	var ntex := _tex("res://assets/textures/%s_normal.png" % base)
 	if ntex != null:
 		m.normal_enabled = true

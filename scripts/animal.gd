@@ -618,6 +618,8 @@ func _main_call(method: String, args: Array) -> void:
 ## Этап 3 (2.5): вспышка крови при попадании — один переиспользуемый
 ## one-shot эмиттер на зверя (пул из одного), без аллокаций в бою.
 func _burst_blood() -> void:
+	if not FeatureFlags.blood_burst:
+		return
 	var p := _blood_burst
 	if p == null:
 		p = GPUParticles3D.new()
@@ -799,10 +801,12 @@ func _animate(delta: float, hspeed: float) -> void:
 
 func _build_model_dispatch() -> void:
 	# Этап 3: сначала .gltf (Quaternius), затем .glb (Sabertoothlyon).
-	for ext in ["gltf", "glb"]:
-		var path := "res://assets/models/animals/%s.%s" % [data.key, ext]
-		if ResourceLoader.exists(path) and _build_external(path):
-			return
+	# Краш-фикс: флаг animal_models=false -> все идут в заглушки.
+	if FeatureFlags.animal_models:
+		for ext in ["gltf", "glb"]:
+			var path := "res://assets/models/animals/%s.%s" % [data.key, ext]
+			if ResourceLoader.exists(path) and _build_external(path):
+				return
 	_external = false
 	match data.key:
 		"rabbit":

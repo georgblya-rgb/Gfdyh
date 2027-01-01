@@ -106,8 +106,11 @@ var _offline_report: String = ""
 func _ready() -> void:
 	add_to_group("main")
 	_parse_args()
+	FeatureFlags.apply_all()
+	FeatureFlags.mark_boot_start()
 	_setup_input()
 	_build_environment()
+	FeatureFlags.boot_log("env_done")
 
 	var wb := WorldBuilder.new()
 	_world_builder = wb
@@ -116,6 +119,7 @@ func _ready() -> void:
 	var built: Dictionary = wb.build()
 	_fire_light = built.get("fire_light") as OmniLight3D
 	_water_mat = built.get("water_mat") as BaseMaterial3D
+	FeatureFlags.boot_log("world_done")
 
 	_player = Player.new()
 	_player.name = "Player"
@@ -140,6 +144,7 @@ func _ready() -> void:
 	_village_world.name = "VillageWorld"
 	add_child(_village_world)
 	_village_world.build_all()
+	FeatureFlags.boot_log("village_done")
 
 	_workforce = Workforce.new()
 	_workforce.name = "Workforce"
@@ -163,6 +168,7 @@ func _ready() -> void:
 
 	_load_all_animal_data()
 	_spawn_initial_animals()
+	FeatureFlags.boot_log("animals_done")
 
 	_hud = GameHud.new()
 	_hud.force_touch_ui = _force_touch
@@ -232,6 +238,8 @@ func _ready() -> void:
 		GameState.day_clock = 0.12 * GameState.DAY_LENGTH
 	_workforce.reset_runtime()
 	_update_sun(0.0)
+	FeatureFlags.mark_boot_ok()
+	FeatureFlags.boot_log("MENU_OK safe=%s" % FeatureFlags.safe_mode)
 
 	if _hud != null:
 		_hud.set_perf_visible(GameState.perf_overlay_on)
@@ -243,6 +251,8 @@ func _ready() -> void:
 		_player.frozen = true
 		_set_animals_hold(true)
 		_hud.show_start()
+		if FeatureFlags.safe_mode:
+			_hud.toast("Безопасный режим после сбоя: упрощённая графика", 6.0)
 		Sfx.set_music(true)
 	else:
 		_start_screenshot_mode()
@@ -449,6 +459,8 @@ func _env_has(prop: StringName) -> bool:
 ## переключаются по времени/погоде в _update_sun; лимиты — по качеству
 ## в _apply_env_quality (на Низком выключены вообще).
 func _build_ambient_particles() -> void:
+	if not FeatureFlags.ambient_particles:
+		return
 	_ambient = GPUParticles3D.new()
 	_ambient.name = "AmbientBits"
 	_ambient.amount = 0
@@ -562,6 +574,8 @@ func _update_ambient_mode(day_f: float) -> void:
 ## объёмного тумана Forward+). Шесть мягких аддитивных плоскостей вокруг
 ## игрока, наклон по азимуту солнца; видны только на touch-пресетах.
 func _build_light_shafts() -> void:
+	if not FeatureFlags.light_shafts:
+		return
 	if not ResourceLoader.exists("res://assets/textures/light_shaft.png"):
 		return
 	_shaft_mat = StandardMaterial3D.new()
@@ -724,9 +738,10 @@ func _update_sun(_delta: float) -> void:
 		mood_sat *= 1.0 - 0.35 * _rain_k
 		mood_bri *= 1.0 - 0.07 * _rain_k
 		mood_con *= 1.0 - 0.10 * _rain_k
-	_env.adjustment_saturation = clampf(mood_sat, 0.3, 1.4)
-	_env.adjustment_brightness = clampf(mood_bri, 0.7, 1.25)
-	_env.adjustment_contrast = clampf(mood_con, 0.85, 1.2)
+	if FeatureFlags.color_moods:
+		_env.adjustment_saturation = clampf(mood_sat, 0.3, 1.4)
+		_env.adjustment_brightness = clampf(mood_bri, 0.7, 1.25)
+		_env.adjustment_contrast = clampf(mood_con, 0.85, 1.2)
 	# Лучи на телефоне: следуют за игроком, наклон по азимуту, яркость от дня.
 	if _shafts_root != null and _shaft_mat != null:
 		_shafts_root.visible = _shafts_on and day_f > 0.15
@@ -1143,6 +1158,8 @@ func _apply_quality(initial: bool) -> void:
 		_quality_level = mode
 	elif initial:
 		_quality_level = "medium" if (_hud != null and _hud.touch_mode) else "high"
+	if FeatureFlags.safe_mode:
+		_quality_level = "low"
 	var scale := float(SCALE_BY_LEVEL.get(_quality_level, 1.0))
 	var vp := get_viewport()
 	# Чёткость прежде всего: на High масштаб 1.0 (родное разрешение), без TAA/FXAA.
@@ -1178,11 +1195,11 @@ func _apply_env_quality() -> void:
 			_env.glow_enabled = false
 			_shafts_on = false
 		"medium":
-			_env.glow_enabled = true
-			_shafts_on = is_touch
+			_env.glow_enabled = FeatureFlags.glow
+			_shafts_on = is_touch and FeatureFlags.light_shafts
 		"high":
-			_env.glow_enabled = true
-			_shafts_on = is_touch
+			_env.glow_enabled = FeatureFlags.glow
+			_shafts_on = is_touch and FeatureFlags.light_shafts
 	# Этап 3 (2.5): лимиты частиц по качеству; на Низком — без лишнего.
 	if _rain != null:
 		_rain.amount = 380 if _quality_level == "low" else 700
@@ -1197,9 +1214,12 @@ func _apply_env_quality() -> void:
 			"high":
 				_ambient.amount = 130
 				_ambient.emitting = true
+		if not FeatureFlags.ambient_particles and _ambient != null:
+			_ambient.amount = 0
+			_ambient.emitting = false
 	if _env_has("volumetric_fog_enabled"):
 		# Настоящий объёмный туман — только Forward+ (десктоп), High.
-		_env.set("volumetric_fog_enabled", _quality_level == "high" and not is_touch)
+		_env.set("volumetric_fog_enabled", _quality_level == "high" and not is_touch and FeatureFlags.volumetric)
 	if _shafts_root != null:
 		_shafts_root.visible = _shafts_on
 
