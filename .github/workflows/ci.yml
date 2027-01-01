@@ -184,18 +184,18 @@ jobs:
           clean() { sed 's/\x1b\[[0-9;]*m//g' | sed 's/%/%25/g; s/\r//g'; }
           for f in export-android.log export-windows.log; do
             [ -f "$f" ] || continue
-            echo "== $f HEAD"
-            head -n 45 "$f" | clean | while IFS= read -r line; do
-              echo "::error file=$f::HEAD: $line"
+            echo "== $f config-error context"
+            grep -n -A 18 "configuration errors" "$f" | head -n 22 | clean | while IFS= read -r line; do
+              echo "::error file=$f::$line"
             done
-            echo "== $f ERRORS"
-            grep -n -iE "error|failed|exception|not found|invalid" "$f" | head -n 20 | clean | while IFS= read -r line; do
+            echo "== $f first errors"
+            grep -n -iE "^ERROR|error:|failed" "$f" | head -n 6 | clean | while IFS= read -r line; do
               echo "::error file=$f::$line"
             done
           done
           {
-            echo "## export-android.log tail"
-            tail -n 60 export-android.log 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' || true
+            echo "## export-android.log (без ANSI, целиком если короткое)"
+            sed 's/\x1b\[[0-9;]*m//g' export-android.log 2>/dev/null | head -n 60 || true
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Export Windows
