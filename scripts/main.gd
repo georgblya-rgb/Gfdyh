@@ -1156,6 +1156,29 @@ func _nearest_carcass() -> Animal:
 	return best
 
 
+var _cur_zone: int = -1
+var _seen_zones: Dictionary = {}
+const ZONE_HINTS := {
+	0: "Вы на лугу. Олени и зайцы держатся ближе к опушкам",
+	1: "Болото у озера: топко, кабаны подходят ближе",
+	2: "Густой лес: тихо и темно. Кабаны и медведи",
+	3: "Горы: медведи и кабаны. Держите дистанцию",
+}
+
+
+## Смена зоны: подпись в HUD + подсказка при первом входе.
+func _update_zone_label() -> void:
+	if _player == null or _hud == null:
+		return
+	var z := TerrainMath.zone_at(_player.global_position.x, _player.global_position.z)
+	_hud.set_zone_text(TerrainMath.ZONES[z])
+	if z != _cur_zone:
+		_cur_zone = z
+		if not bool(_seen_zones.get(z, false)):
+			_seen_zones[z] = true
+			_hud.toast(String(ZONE_HINTS.get(z, "")), 3.5)
+
+
 ## Ветер/шум/тревога для HUD-виджета (этап 2, каждые 0.25 с).
 func _update_wind_indicator() -> void:
 	if _hud == null or _player == null or _player.camera == null:
@@ -1172,6 +1195,7 @@ func _update_wind_indicator() -> void:
 		if is_instance_valid(an):
 			alert = maxf(alert, float(an.get("_suspicion")))
 	_hud.set_wind_indicator(ang, float(_player.noise_level) / 1.2, alert)
+	_update_zone_label()
 
 
 ## Завершить разделку: мясо в рюкзак по вместимости, туша убирается.
@@ -1380,15 +1404,37 @@ func _spawn_initial_animals() -> void:
 		_spawn_animal()
 
 
+## Видовой состав по зонам (этап 2): болото — кабаны, горы — медведи и кабаны.
+const ZONE_SPAWN := {
+	0: {"rabbit": 35, "deer": 45, "boar": 15, "bear": 5},
+	1: {"rabbit": 30, "deer": 25, "boar": 30, "bear": 15},
+	2: {"rabbit": 15, "deer": 30, "boar": 35, "bear": 20},
+	3: {"rabbit": 15, "deer": 20, "boar": 30, "bear": 35},
+}
+
+
+func _pick_animal_data_zone(zone: int) -> AnimalData:
+	var table: Dictionary = ZONE_SPAWN.get(zone, ZONE_SPAWN[0])
+	var total := 0
+	for k in table.keys():
+		total += int(table[k])
+	var roll := randi_range(1, total)
+	for k in table.keys():
+		roll -= int(table[k])
+		if roll <= 0:
+			return _animal_cache[String(k)]
+	return _pick_animal_data()
+
+
 func _spawn_animal(forced_key: String = "", forced_pos: Vector3 = Vector3.ZERO, has_pos: bool = false) -> Animal:
+	var spawn_pos := forced_pos
+	if not has_pos:
+		spawn_pos = _find_spawn_pos()
 	var data: AnimalData
 	if forced_key != "" and _animal_cache.has(forced_key):
 		data = _animal_cache[forced_key]
 	else:
-		data = _pick_animal_data()
-	var spawn_pos := forced_pos
-	if not has_pos:
-		spawn_pos = _find_spawn_pos()
+		data = _pick_animal_data_zone(TerrainMath.zone_at(spawn_pos.x, spawn_pos.z))
 	var a := Animal.new()
 	a.name = "Animal_" + data.key
 	var gold_chance := 0.06 if _day_factor < 0.35 else 0.02

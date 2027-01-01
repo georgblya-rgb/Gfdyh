@@ -15,6 +15,21 @@ const WAREHOUSE_POS := Vector2(15.0, -68.0)
 ## по ветру — звери чуют игрока с подветренной стороны (Animal._sense_update).
 const WIND_DIR := Vector2(0.8, 0.6)
 ## Озеро (блок 2): котловина у (75, 55), уровень воды WATER_Y.
+## Зоны (этап 2): 0 луг, 1 болото, 2 густой лес, 3 горы.
+const ZONES := ["Луг", "Болото", "Густой лес", "Горы"]
+
+
+static func zone_at(x: float, z: float) -> int:
+	# Горы: северо-запад.
+	if x < -45.0 and z < -45.0 and (x + z) < -110.0:
+		return 3
+	# Болото: вокруг озера (вода — тоже болото по смыслу).
+	if Vector2(x, z).distance_to(LAKE_CENTER) < 42.0:
+		return 1
+	# Густой лес: северная полоса вне деревни.
+	if z < -25.0 and x > -50.0 and Vector2(x, z).distance_to(VILLAGE_CENTER) >= 27.0:
+		return 2
+	return 0
 const LAKE_CENTER := Vector2(75.0, 55.0)
 const WATER_Y := -0.55
 
@@ -35,6 +50,13 @@ static func height_at(x: float, z: float) -> float:
 	var ld := Vector2(x, z).distance_to(LAKE_CENTER)
 	var lake_k := exp(-(ld * ld) / 110.0)
 	h = lerpf(h, -1.35, lake_k * 0.92)
+	# Горы северо-запада (этап 2): подъём с каменистой рябью.
+	var mdd := Vector2(x, z).distance_to(Vector2(-135.0, -135.0))
+	h += exp(-(mdd * mdd) / 4200.0) * 9.0
+	h += exp(-(mdd * mdd) / 900.0) * 2.5 * sin(x * 0.05) * cos(z * 0.05)
+	# Болото у озера: низко и плоско (кочки добавит декор).
+	var sdd := Vector2(x, z).distance_to(LAKE_CENTER)
+	h = lerpf(h, -0.12, (1.0 - smoothstep(20.0, 62.0, sdd)) * 0.75)
 	# Ровные площадки: деревня, лагерь и коридор тропинки.
 	var flat := 0.0
 	flat = maxf(flat, _flatten_factor(Vector2(x, z), VILLAGE_CENTER, 20.0, 34.0))

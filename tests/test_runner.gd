@@ -277,6 +277,14 @@ func _run_tests() -> void:
 	check(bool(GameState.buy_blind()["ok"]) and GameState.has_blind, "засидка: куплена за 150$")
 	check(not bool(GameState.buy_blind()["ok"]), "засидка: вторая не продаётся")
 
+	print("-- этап 2: зоны --")
+	check(TerrainMath.zone_at(-135.0, -135.0) == 3, "зоны: северо-запад — горы")
+	check(TerrainMath.zone_at(110.0, 55.0) == 1, "зоны: у озера — болото")
+	check(TerrainMath.zone_at(60.0, -120.0) == 2, "зоны: север — густой лес")
+	check(TerrainMath.zone_at(0.0, 60.0) == 0, "зоны: южнее лагеря — луг")
+	check(TerrainMath.height_at(-135.0, -135.0) > TerrainMath.height_at(0.0, 80.0) + 4.0, "зоны: горы выше луга")
+	check(TerrainMath.height_at(95.0, 55.0) < 0.6, "зоны: болото низкое")
+
 	print("-- сохранение/загрузка, битый сейв --")
 	_fresh(0)
 	GameState.money = 777

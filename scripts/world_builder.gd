@@ -249,6 +249,28 @@ func _build_trees() -> void:
 		if not ok:
 			continue
 		placed.append(Vector3(x, TerrainMath.height_at(x, z) - 0.15, z))
+	# Этап 2: густой лес получает дополнительные деревья (всего >240).
+	var forest_extra := 0
+	tries = 0
+	while forest_extra < 80 and tries < 2500:
+		tries += 1
+		var x := _rng.randf_range(REF_MIN.x, REF_MAX.x)
+		var z := _rng.randf_range(REF_MIN.y, REF_MAX.y)
+		if TerrainMath.zone_at(x, z) != 2:
+			continue
+		if Vector2(x, z).distance_to(TerrainMath.VILLAGE_CENTER) < 30.0:
+			continue
+		if TerrainMath.path_distance(x, z) < 4.5:
+			continue
+		var ok2 := true
+		for p in placed:
+			if Vector2(x, z).distance_to(Vector2(p.x, p.z)) < 2.6:
+				ok2 = false
+				break
+		if not ok2:
+			continue
+		placed.append(Vector3(x, TerrainMath.height_at(x, z) - 0.15, z))
+		forest_extra += 1
 	for p in placed:
 		tree_positions.append(p)
 
@@ -747,6 +769,14 @@ void fragment() {
 			var center_xz := Vector2((x0 + x1) * 0.5, (z0 + z1) * 0.5)
 			var dc := minf(center_xz.distance_to(TerrainMath.CAMP_CENTER), center_xz.distance_to(TerrainMath.VILLAGE_CENTER))
 			var density := 3.0 if dc < 30.0 else (0.8 if dc < 85.0 else 0.16)
+			# Этап 2: зоны режут густоту травы (болото/горы/лес реже луга).
+			match TerrainMath.zone_at(center_xz.x, center_xz.y):
+				1:
+					density *= 0.4
+				2:
+					density *= 0.65
+				3:
+					density *= 0.45
 			var transforms: Array[Transform3D] = []
 			var target := int((x1 - x0) * (z1 - z0) * density)
 			var guard := 0
@@ -790,7 +820,7 @@ func _build_rocks_and_bushes() -> void:
 	rock_mesh.radial_segments = 10
 	rock_mesh.rings = 6
 	var rock_mat := _std_mat(Color(0.62, 0.65, 0.68), 0.95, _tex("res://assets/textures/ground_diffuse.png"))
-	_scatter_chunked(rock_mesh, rock_mat, 260, false, "rock")
+	_scatter_chunked(rock_mesh, rock_mat, 260, false, "rock", 3)
 
 	var bush_mesh := SphereMesh.new()
 	bush_mesh.radius = 0.55
@@ -798,7 +828,7 @@ func _build_rocks_and_bushes() -> void:
 	bush_mesh.radial_segments = 10
 	bush_mesh.rings = 6
 	var bush_mat := _std_mat(Color(0.70, 0.85, 0.65), 1.0, _tex("res://assets/textures/foliage.png"))
-	_scatter_chunked(bush_mesh, bush_mat, 150, true, "bush")
+	_scatter_chunked(bush_mesh, bush_mat, 150, true, "bush", 2)
 
 	# Пни (блок 2) — тем же скаттером, что камни.
 	var stump_mesh := CylinderMesh.new()
@@ -811,7 +841,7 @@ func _build_rocks_and_bushes() -> void:
 	_build_logs()
 
 
-func _scatter_chunked(mesh: Mesh, mat: Material, count: int, is_bush: bool, kind: String) -> void:
+func _scatter_chunked(mesh: Mesh, mat: Material, count: int, is_bush: bool, kind: String, zone_pref: int = -1) -> void:
 	_scatter_defs[kind] = {"mesh": mesh, "mat": mat}
 	var by_chunk := {}
 	var tries := 0
@@ -831,6 +861,9 @@ func _scatter_chunked(mesh: Mesh, mat: Material, count: int, is_bush: bool, kind
 		if Vector2(x, z).distance_to(TerrainMath.LAKE_CENTER) < 12.0:
 			continue
 		if TerrainMath.path_distance(x, z) < 2.0:
+			continue
+		# Этап 2: зональные предпочтения (камни — в горы, кусты — в лес).
+		if zone_pref >= 0 and TerrainMath.zone_at(x, z) != zone_pref and _rng.randf() < 0.55:
 			continue
 		var gy := TerrainMath.height_at(x, z)
 		var basis: Basis

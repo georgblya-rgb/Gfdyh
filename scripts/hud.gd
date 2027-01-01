@@ -90,6 +90,7 @@ var _perf_on: bool = false
 var _perf_snapshot: Dictionary = {}
 var _perf_buttons: Array[Button] = []
 var _wind_widget: WindIndicator
+var _zone_label: Label
 
 
 class Joystick:
@@ -477,6 +478,11 @@ func set_wind_indicator(angle: float, noise01: float, alert01: float) -> void:
 	_wind_widget.noise01 = clampf(noise01, 0.0, 1.0)
 	_wind_widget.alert01 = clampf(alert01, 0.0, 1.0)
 	_wind_widget.queue_redraw()
+
+
+func set_zone_text(text: String) -> void:
+	if _zone_label != null and _zone_label.text != text:
+		_zone_label.text = text
 
 
 func set_fps(value: int) -> void:
@@ -873,6 +879,16 @@ func _build_hud() -> void:
 	_wind_widget.offset_bottom = 82
 	_wind_widget.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_wind_widget)
+	_zone_label = _label("", 13, COL_MUTED)
+	_zone_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_zone_label.anchor_left = 0.5
+	_zone_label.anchor_right = 0.5
+	_zone_label.offset_left = -335
+	_zone_label.offset_right = -258
+	_zone_label.offset_top = 84
+	_zone_label.offset_bottom = 106
+	_zone_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_zone_label)
 
 
 func _controls_text() -> String:
