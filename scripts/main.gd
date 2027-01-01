@@ -229,15 +229,15 @@ func _ready() -> void:
 
 	if _hud != null:
 		_hud.set_perf_visible(GameState.perf_overlay_on)
-	if _screenshot_path == "":
+	if _fly_seconds > 0.0:
+		_start_flythrough()
+	elif _screenshot_path == "":
 		_run_offline_if_needed()
 		_state = UiState.START
 		_player.frozen = true
 		_set_animals_hold(true)
 		_hud.show_start()
 		Sfx.set_music(true)
-	elif _fly_seconds > 0.0:
-		_start_flythrough()
 	else:
 		_start_screenshot_mode()
 
@@ -592,7 +592,7 @@ func _process(delta: float) -> void:
 	# Чанки (этап 2): фокус/направление взгляда — менеджер сам решит, что грузить.
 	if _world_builder != null and _player != null and _player.camera != null:
 		var vd := -_player.camera.global_transform.basis.z
-		var aiming_now := _weapon != null and _weapon.get("aiming") == true
+		var aiming_now: bool = _weapon != null and _weapon.get("aiming") == true
 		_world_builder.set_focus(_player.global_position, vd, aiming_now)
 
 	var driving := _car != null and _car.driving
@@ -685,7 +685,7 @@ func _perf_stats() -> Dictionary:
 	var sum := 0.0
 	for v in _frame_ms:
 		sum += v
-	var worst := sorted_ms[n - 1]
+	var worst: float = sorted_ms[n - 1]
 	var p95: float = sorted_ms[mini(n - 1, int(0.95 * float(n)))]
 	var chunks_loaded := 0
 	var chunks_total := 0
@@ -698,7 +698,7 @@ func _perf_stats() -> Dictionary:
 		"frame_ms": sum / float(n),
 		"worst_ms": worst,
 		"p95_ms": p95,
-		"draw_calls": int(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_DRAW_CALLS_IN_FRAME)),
+		"draw_calls": int(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)),
 		"triangles": int(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)),
 		"tex_mem_mb": float(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED)) / 1048576.0,
 		"mem_mb": float(OS.get_static_memory_usage()) / 1048576.0,
