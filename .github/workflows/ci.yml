@@ -485,8 +485,16 @@ jobs:
           cat install.log
           grep -q "Success" install.log || echo "::error::adb install failed: $(tail -n 3 install.log | tr '\n' ' ')"
           adb shell pm list packages ru.hunt3d.village || true
+          adb logcat -c || true
           adb shell monkey -p ru.hunt3d.village -c android.intent.category.LAUNCHER 1 || true
-          sleep 60
+          for w in $(seq 1 18); do
+            sleep 10
+            adb shell pidof ru.hunt3d.village >/dev/null 2>&1 || { echo "process died at wait $w"; break; }
+            if adb shell cat /sdcard/Android/data/ru.hunt3d.village/files/boot.log 2>/dev/null | grep -q MENU_OK; then
+              echo "MENU_OK seen at wait $w"
+              break
+            fi
+          done
           adb shell pidof ru.hunt3d.village > pid.txt || echo "NOT_RUNNING" > pid.txt
           cat pid.txt
           adb exec-out screencap -p > emulator-screen.png || true
