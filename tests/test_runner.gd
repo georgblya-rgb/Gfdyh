@@ -360,41 +360,41 @@ func _stage2_checks(main: Node) -> void:
 					stack.append(ch)
 			check(not white_found, "дома2: ни одной белой поверхности (белый дом задании стр.2)")
 			check(split_found or _surf_zero, "дома2: меш разделён на стены и крышу" + (" (headless CI: surfaces=0 у импортированных glb; сплиттер покрыт синтетическим тестом ниже)" if _surf_zero else ""))
-	# Сплиттер на синтетическом меше с настоящими поверхностями (стена+крыша):
-	# BoxMesh y 0..1 + PrismMesh y 1..2 одним non-indexed ArrayMesh.
-	var syn := ArrayMesh.new()
-	var sarr: Array = []
-	sarr.resize(Mesh.ARRAY_MAX)
-	var sv := PackedVector3Array()
-	var sn := PackedVector3Array()
-	var suv := PackedVector2Array()
-	for prim in [BoxMesh.new(), PrismMesh.new()]:
-		var pm := prim as PrimitiveMesh
-		if prim is BoxMesh:
-			(pm as BoxMesh).size = Vector3(2, 1, 2)
-		else:
-			(pm as PrismMesh).size = Vector3(2.4, 1.0, 2.4)
-			(pm as PrismMesh).left_to_right = 0.5
-		var pa: Array = pm.get_mesh_arrays()
-		var pv: PackedVector3Array = pa[Mesh.ARRAY_VERTEX]
-		var pn: PackedVector3Array = pa[Mesh.ARRAY_NORMAL]
-		var puv: PackedVector2Array = pa[Mesh.ARRAY_TEX_UV]
-		var pidx: PackedInt32Array = pa[Mesh.ARRAY_INDEX]
-		var yoff := 0.5 if prim is BoxMesh else 1.5
-		for id in pidx:
-			sv.append(pv[id] + Vector3(0, yoff, 0))
-			sn.append(pn[id])
-			suv.append(puv[id])
-	sarr[Mesh.ARRAY_VERTEX] = sv
-	sarr[Mesh.ARRAY_NORMAL] = sn
-	sarr[Mesh.ARRAY_TEX_UV] = suv
-	syn.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, sarr)
-	var split := village.call("_split_house_mesh", syn) as ArrayMesh
-	check(split != null and split.get_surface_count() == 2, "дома2: сплиттер делит меш на стены и крышу (синтетика)")
-	if split != null and split.get_surface_count() == 2:
-		var m0 := split.surface_get_material(0) as StandardMaterial3D
-		var m1 := split.surface_get_material(1) as StandardMaterial3D
-		check(m0 != null and m0.albedo_texture != null and m1 != null and m1.albedo_texture != null, "дома2: стены с wood-текстурой, крыша с shingle")
+		# Сплиттер на синтетическом меше с настоящими поверхностями (стена+крыша):
+		# BoxMesh y 0..1 + PrismMesh y 1..2 одним non-indexed ArrayMesh.
+		var syn := ArrayMesh.new()
+		var sarr: Array = []
+		sarr.resize(Mesh.ARRAY_MAX)
+		var sv := PackedVector3Array()
+		var sn := PackedVector3Array()
+		var suv := PackedVector2Array()
+		for prim in [BoxMesh.new(), PrismMesh.new()]:
+			var pm := prim as PrimitiveMesh
+			if prim is BoxMesh:
+				(pm as BoxMesh).size = Vector3(2, 1, 2)
+			else:
+				(pm as PrismMesh).size = Vector3(2.4, 1.0, 2.4)
+				(pm as PrismMesh).left_to_right = 0.5
+			var pa: Array = pm.get_mesh_arrays()
+			var pv: PackedVector3Array = pa[Mesh.ARRAY_VERTEX]
+			var pn: PackedVector3Array = pa[Mesh.ARRAY_NORMAL]
+			var puv: PackedVector2Array = pa[Mesh.ARRAY_TEX_UV]
+			var pidx: PackedInt32Array = pa[Mesh.ARRAY_INDEX]
+			var yoff := 0.5 if prim is BoxMesh else 1.5
+			for id in pidx:
+				sv.append(pv[id] + Vector3(0, yoff, 0))
+				sn.append(pn[id])
+				suv.append(puv[id])
+		sarr[Mesh.ARRAY_VERTEX] = sv
+		sarr[Mesh.ARRAY_NORMAL] = sn
+		sarr[Mesh.ARRAY_TEX_UV] = suv
+		syn.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, sarr)
+		var split := village.call("_split_house_mesh", syn) as ArrayMesh
+		check(split != null and split.get_surface_count() == 2, "дома2: сплиттер делит меш на стены и крышу (синтетика)")
+		if split != null and split.get_surface_count() == 2:
+			var m0 := split.surface_get_material(0) as StandardMaterial3D
+			var m1 := split.surface_get_material(1) as StandardMaterial3D
+			check(m0 != null and m0.albedo_texture != null and m1 != null and m1.albedo_texture != null, "дома2: стены с wood-текстурой, крыша с shingle")
 		troot.queue_free()
 		await get_tree().process_frame
 	# Заяц: полноценная модель без подписи-заглушки.
