@@ -435,11 +435,15 @@ jobs:
       - name: Dummy host audio (PulseAudio null sink for AAudio)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq pulseaudio
+          export XDG_RUNTIME_DIR=/tmp/runtime-ci
+          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "PULSE_SERVER=unix:$XDG_RUNTIME_DIR/pulse/native" >> "$GITHUB_ENV"
           pulseaudio --start --exit-idle-time=-1 --log-target=stderr || true
           sleep 2
           pactl load-module module-null-sink sink_name=dummy sink_properties=device.description=Dummy || true
           pactl set-default-sink dummy || true
-          pactl info | head -n 5 || true
+          echo "::error::pactl: $(pactl info 2>&1 | head -n 3 | tr '\n' ' ')"
 
       - name: Install emulator + AVD, boot it (manual, SwiftShader)
         run: |
@@ -531,6 +535,8 @@ jobs:
             echo "::warning::boot.log empty/missing - falling back to logcat BOOT lines"
           fi
           if [ -f logcat.txt ]; then
+            echo "== godot tag lines:"
+            grep " I godot" logcat.txt | head -n 15 | while IFS= read -r l; do echo "::error::godot: $l"; done
             echo "== tombstone/backtrace around crash:"
             grep -E "signal 11|SIGSEGV|backtrace:|#[0-9]+ pc |tombstone" logcat.txt | head -n 18 | while IFS= read -r l; do echo "::error::tb: $l"; done
             echo "== logcat BOOT lines:"
