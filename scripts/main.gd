@@ -402,8 +402,11 @@ func _build_environment() -> void:
 	_env.glow_enabled = false
 	if _env_has("volumetric_fog_enabled"):
 		_env.set("volumetric_fog_enabled", false)
+	if _env_has("volumetric_fog_density"):
 		_env.set("volumetric_fog_density", 0.012)
+	if _env_has("volumetric_fog_length"):
 		_env.set("volumetric_fog_length", 220.0)
+	if _env_has("volumetric_fog_detail_spread"):
 		_env.set("volumetric_fog_detail_spread", 1.5)
 	# Обычный туман: первые 70 м чистые, дальше мягкая дымка до 300 м.
 	_env.fog_enabled = true

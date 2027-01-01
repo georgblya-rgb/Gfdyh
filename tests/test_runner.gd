@@ -349,6 +349,31 @@ func _run_tests() -> void:
 	f.close()
 	GameState.load_save()
 	check(GameState.money == 0, "пустой сейв: не упал")
+	# Этап 3, проверка: старый минимальный сейв (только деньги) и покупки на нуле.
+	f = FileAccess.open(GameState.SAVE_PATH, FileAccess.WRITE)
+	f.store_string("{\"v\":1,\"money\":777}")
+	f.close()
+	GameState._reset_defaults()
+	GameState.load_save()
+	check(GameState.money == 777 and GameState.capacity() == 20, "старый сейв: деньги целы, остальное по умолчанию")
+	_fresh(0)
+	check(not GameState.buy_car() and not GameState.has_car, "ноль денег: машину не купить")
+	check(not bool(GameState.buy_dog()["ok"]), "ноль денег: собаку не купить")
+	check(not GameState.buy_weapon("shotgun", 650), "ноль денег: дробовик не купить")
+	check(GameState.money == 0, "ноль денег: баланс не ушёл в минус")
+	# Этап 3, проверка: смена настроек графики сохраняется; мусор клампится.
+	for q3 in ["low", "medium", "high", "auto"]:
+		GameState.quality_mode = q3
+		GameState.save()
+		GameState.quality_mode = "auto"
+		GameState.load_save()
+		check(GameState.quality_mode == q3, "графика: пресет " + q3 + " пережил сейв")
+	f = FileAccess.open(GameState.SAVE_PATH, FileAccess.WRITE)
+	f.store_string("{\"v\":2,\"settings\":{\"quality_mode\":\"ultra\"}}")
+	f.close()
+	GameState._reset_defaults()
+	GameState.load_save()
+	check(GameState.quality_mode == "auto", "графика: неизвестный пресет -> auto")
 
 	print("-- мир: спавнер и выстрел --")
 	_fresh(0)
