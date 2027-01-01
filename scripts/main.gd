@@ -1000,7 +1000,7 @@ func _load_weapon(key: String) -> WeaponData:
 
 
 func _load_all_animal_data() -> void:
-	for key in ["rabbit", "deer", "boar", "bear"]:
+	for key in GameState.SPECIES_KEYS:
 		var path := "res://data/animals/%s.tres" % key
 		var r: AnimalData = null
 		if ResourceLoader.exists(path):
@@ -1442,11 +1442,12 @@ func _spawn_initial_animals() -> void:
 
 
 ## Видовой состав по зонам (этап 2): болото — кабаны, горы — медведи и кабаны.
+## Этап 3: барс — горы, выдра — у озера, волки — стаями (см. _spawn_animal).
 const ZONE_SPAWN := {
-	0: {"rabbit": 35, "deer": 45, "boar": 15, "bear": 5},
-	1: {"rabbit": 30, "deer": 25, "boar": 30, "bear": 15},
-	2: {"rabbit": 15, "deer": 30, "boar": 35, "bear": 20},
-	3: {"rabbit": 15, "deer": 20, "boar": 30, "bear": 35},
+	0: {"rabbit": 25, "deer": 30, "stag": 10, "fox": 10, "horse": 8, "bull": 5, "boar": 8, "bear": 4},
+	1: {"rabbit": 20, "boar": 25, "deer": 15, "otter": 15, "fox": 5, "bear": 10, "wolf": 10},
+	2: {"rabbit": 10, "deer": 20, "stag": 10, "fox": 12, "boar": 18, "bear": 15, "wolf": 15},
+	3: {"bear": 25, "boar": 15, "snow_leopard": 15, "wolf": 25, "deer": 5, "fox": 5, "rabbit": 5, "stag": 5},
 }
 
 
@@ -1495,6 +1496,17 @@ func _spawn_animal(forced_key: String = "", forced_pos: Vector3 = Vector3.ZERO, 
 			var off := Vector3(randf_range(-6.0, 6.0), 0, randf_range(-6.0, 6.0))
 			_spawn_animal("deer", spawn_pos + off, true)
 		_in_herd_spawn = false
+	# Волчьи стаи (этап 3): ещё 2-3 волка рядом.
+	if data.key == "wolf" and not _in_herd_spawn and randf() < 0.55:
+		_in_herd_spawn = true
+		var nw := randi_range(2, 3)
+		for i in nw:
+			if _animals.size() >= ANIMAL_MAX:
+				break
+			var offw := Vector3(randf_range(-7.0, 7.0), 0, randf_range(-7.0, 7.0))
+			_spawn_animal("wolf", spawn_pos + offw, true)
+		_in_herd_spawn = false
+	# Выдры держатся у озера (этап 3): у воды шанс стать выдрой повышен.
 	return a
 
 

@@ -9,6 +9,7 @@ signal money_changed(money: int)
 signal stock_changed
 signal ammo_changed
 
+const SPECIES_KEYS := ["rabbit", "deer", "boar", "bear", "stag", "fox", "horse", "bull", "wolf", "snow_leopard", "otter"]
 const SAVE_PATH := "user://hunt3d_save.json"
 ## Формат сейва v2 (ночная доработка): прогрессия/заказы/журнал/собака.
 ## v1-загрузки мигрируют молча: новых полей нет в файле — берутся дефолты.
@@ -312,7 +313,7 @@ func load_save() -> void:
 	journal = {}
 	var raw_j: Variant = d.get("journal", {})
 	if raw_j is Dictionary:
-		for k in ["rabbit", "deer", "boar", "bear"]:
+		for k in SPECIES_KEYS:
 			var e: Variant = raw_j.get(k, null)
 			if e is Dictionary:
 				journal[k] = {"kills": _to_nonneg(e.get("kills", 0), 0), "golden": _to_nonneg(e.get("golden", 0), 0)}
@@ -320,7 +321,7 @@ func load_save() -> void:
 	var raw_tr: Variant = d.get("trophies", [])
 	if raw_tr is Array:
 		for t in raw_tr:
-			if t is Dictionary and ["rabbit", "deer", "boar", "bear"].has(String(t.get("species", ""))):
+			if t is Dictionary and SPECIES_KEYS.has(String(t.get("species", ""))):
 				trophies.append({"species": String(t["species"]), "day": _to_nonneg(t.get("day", day), day), "golden": t.get("golden", false) == true})
 	orders = []
 	var raw_o: Variant = d.get("orders", [])
@@ -722,7 +723,7 @@ func add_xp(amount: int) -> int:
 
 ## Журнал охоты: добыча по видам, золотые — в трофеи.
 func record_kill(species: String, is_golden: bool) -> void:
-	if not ["rabbit", "deer", "boar", "bear"].has(species):
+	if not SPECIES_KEYS.has(species):
 		return
 	var e: Dictionary = journal.get(species, {"kills": 0, "golden": 0})
 	e["kills"] = int(e["kills"]) + 1

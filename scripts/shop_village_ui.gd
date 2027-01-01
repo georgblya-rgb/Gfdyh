@@ -457,8 +457,8 @@ func render_village() -> void:
 
 	# Журнал охоты (блок 4)
 	_village_body.add_child(_section("Журнал охоты · уровень %d (опыта %d/%d)" % [GameState.hunter_level, GameState.hunter_xp, GameState.xp_to_next_level()]))
-	var species_ru := {"rabbit": "Зайцы", "deer": "Олени", "boar": "Кабаны", "bear": "Медведи"}
-	for sp in ["rabbit", "deer", "boar", "bear"]:
+	var species_ru := {"rabbit": "Зайцы", "deer": "Олени", "boar": "Кабаны", "bear": "Медведи", "stag": "Олени-самцы", "fox": "Лисы", "horse": "Лошади", "bull": "Быки", "wolf": "Волки", "snow_leopard": "Снежные барсы", "otter": "Выдры"}
+	for sp in GameState.SPECIES_KEYS:
 		var e: Dictionary = GameState.journal.get(sp, {"kills": 0, "golden": 0})
 		_village_body.add_child(_muted_label("%s: добыто %d, золотых %d" % [String(species_ru[sp]), int(e.get("kills", 0)), int(e.get("golden", 0))]))
 	_village_body.add_child(_muted_label("Трофеев (золотых зверей): %d" % GameState.trophies.size()))

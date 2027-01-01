@@ -30,6 +30,7 @@ var _state_duration: float = 3.0
 var _walk_phase: float = 0.0
 var _flash_time: float = 0.0
 var _dead_time: float = 0.0
+var _far_anim_acc: float = 0.0 ## этап 3: редкое обновление анимации далёких
 var _now: float = 0.0
 var _threat_pos := Vector3.ZERO
 var _threat_time: float = 0.0
@@ -205,6 +206,19 @@ func _physics_process(delta: float) -> void:
 		if _rig != null:
 			if not _external:
 				_rig.rotation.z = lerpf(_rig.rotation.z, 1.25, minf(1.0, delta * 4.0))
+			elif _find_animation(["death", "die", "dead"]) == "":
+				# Клипа смерти нет (гризли/барс/выдра): туша ложится на бок
+				# и выравнивается по уклону местности (этап 3).
+				_rig.rotation.z = lerpf(_rig.rotation.z, 1.35, minf(1.0, delta * 3.0))
+				var fwd := -global_transform.basis.z
+				fwd.y = 0.0
+				var fl := fwd.length()
+				if fl > 0.01:
+					fwd /= fl
+					var p1: Vector3 = global_position + fwd * 0.8
+					var p2: Vector3 = global_position - fwd * 0.8
+					var slope := atan2(TerrainMath.height_at(p1.x, p1.z) - TerrainMath.height_at(p2.x, p2.z), 1.6)
+					_rig.rotation.x = lerpf(_rig.rotation.x, slope, minf(1.0, delta * 3.0))
 			if harvested or _dead_time > 148.0:
 				_rig.position.y -= delta * 0.5
 		# Туша лежит до разделки (этап 2): разделанную убираем сразу,
@@ -744,9 +758,11 @@ func _animate(delta: float, hspeed: float) -> void:
 # --------------------------------- настоящая модель (.glb) или заглушка
 
 func _build_model_dispatch() -> void:
-	var path := "res://assets/models/animals/%s.glb" % data.key
-	if ResourceLoader.exists(path) and _build_external(path):
-		return
+	# Этап 3: сначала .gltf (Quaternius), затем .glb (Sabertoothlyon).
+	for ext in ["gltf", "glb"]:
+		var path := "res://assets/models/animals/%s.%s" % [data.key, ext]
+		if ResourceLoader.exists(path) and _build_external(path):
+			return
 	_external = false
 	match data.key:
 		"rabbit":
@@ -768,6 +784,14 @@ func _build_model_dispatch() -> void:
 func _sync_external_anim(delta: float, hspeed: float) -> void:
 	if _anim_player == null or _anim_player.current_animation == "":
 		return
+	# Этап 3, LOD-анимация: далёких зверей (>65 м) крутим реже — кости
+	# дальнего клипа никто не рассматривает, а CPU экономится.
+	if is_instance_valid(_player) and global_position.distance_squared_to(_player.global_position) > 4225.0:
+		_far_anim_acc += delta
+		if _far_anim_acc < 0.22:
+			return
+		_far_anim_acc = 0.0
+		_anim_player.advance(0.22)
 	var target := 1.0
 	if state == State.WALK or state == State.FLEE or state == State.ATTACK:
 		target = clampf(hspeed / maxf(data.speed * 0.8, 0.1), 0.6, 1.7)
@@ -828,9 +852,11 @@ func _play_state_animation() -> void:
 		State.WALK:
 			keywords = ["walk"]
 		State.ALERT:
-			keywords = ["alert", "watch", "idle"]
-		State.FLEE, State.ATTACK:
-			keywords = ["run", "attack", "sprint", "walk"]
+			keywords = ["alert", "watch", "howl", "sniff", "sit", "idle"]
+		State.FLEE:
+			keywords = ["gallop", "run", "sprint", "walk"]
+		State.ATTACK:
+			keywords = ["attack", "pounce", "roar", "gallop", "run", "walk"]
 		State.DEAD:
 			keywords = ["death", "die", "dead"]
 	var anim_name := _find_animation(keywords)

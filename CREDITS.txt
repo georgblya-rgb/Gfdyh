@@ -50,4 +50,26 @@ Godot Engine
   Что нужно положить — см. ASSETS_TODO.txt; каждый новый источник
   дописывать сюда (автор + лицензия + URL + дата).
 
+МОДЕЛИ ЖИВОТНЫХ (этап 3, 2027-01-01; все файлы проверены по лицензии
+источника и распарсены: скелет, клипы, треугольники; в репозиторий
+положены только нужные файлы):
+
+  Источник А: sabertoothlyon/rigged-models
+    https://github.com/sabertoothlyon/rigged-models
+    manifest.json: license CC0-1.0 (Grab3D, CC0), поле pullUrl.
+  - assets/models/animals/boar.glb          Wild Boar (CC0, 14 648 треуг.)
+  - assets/models/animals/bear.glb          Grizzly Bear (CC0, 13 972)
+  - assets/models/animals/deer.glb          Red Deer Stag (CC0, 24 000)
+  - assets/models/animals/wolf.glb          Arctic Wolf (CC0, 12 884)
+  - assets/models/animals/snow_leopard.glb  Snow Leopard (CC0, 9 192)
+  - assets/models/animals/otter.glb         River Otter (CC0, 24 000)
+
+  Источник Б: cdomotor-g/game1, папка assets/models/quaternius-animals
+    https://github.com/cdomotor-g/game1/tree/main/assets/models/quaternius-animals
+    License.txt внутри пакета: CC0 1.0 Universal (Quaternius).
+  - assets/models/animals/stag.gltf   Stag (CC0, 3 670 треуг.)
+  - assets/models/animals/fox.gltf    Fox (CC0, 1 848)
+  - assets/models/animals/horse.gltf  Horse (CC0, 2 182)
+  - assets/models/animals/bull.gltf   Bull (CC0, 2 418)
+
 Требование проекта: только CC0 или совместимые свободные лицензии.

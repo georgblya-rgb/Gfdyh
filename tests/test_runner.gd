@@ -207,6 +207,15 @@ func _run_tests() -> void:
 	check(GameState.RECIPES_DATA.has("stew") and GameState.ITEM_PRICES.has("stew"), "рагу: рецепт и цена есть")
 	GameState.record_kill("deer", true)
 	check(int((GameState.journal["deer"] as Dictionary)["golden"]) == 1 and GameState.trophies.size() == 1, "журнал: золотая добыча записана")
+	# Этап 3: все 11 видов в журнале/данных; неизвестный вид отклоняется.
+	for sp3 in GameState.SPECIES_KEYS:
+		GameState.record_kill(sp3, false)
+		check(GameState.journal.has(sp3) and int((GameState.journal[sp3] as Dictionary)["kills"]) >= 1, "виды3: журнал принял " + sp3)
+	GameState.record_kill("dragon", true)
+	check(not GameState.journal.has("dragon"), "виды3: неизвестный вид отклонён")
+	for sp3 in GameState.SPECIES_KEYS:
+		var dd := AnimalData.create_default(sp3)
+		check(dd != null and dd.display_name != "" and dd.health > 0 and dd.speed > 0.0, "виды3: дефолт " + sp3)
 
 	print("-- настройки: чувствительность, громкости, кнопки (блок 5) --")
 	_fresh(0)

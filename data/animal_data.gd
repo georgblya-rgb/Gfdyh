@@ -62,4 +62,75 @@ static func create_default(p_key: String) -> AnimalData:
 			d.meat_amount = 4
 			d.spawn_weight = 3
 			d.aggressive = false
+	
+		"stag":
+			d.key = "stag"
+			d.display_name = "Олень (самец)"
+			d.health = 3
+			d.speed = 6.0
+			d.reaction_distance = 15.0
+			d.contact_damage = 0.0
+			d.meat_amount = 5
+			d.spawn_weight = 2
+			d.aggressive = false
+		"fox":
+			d.key = "fox"
+			d.display_name = "Лиса"
+			d.health = 2
+			d.speed = 7.5
+			d.reaction_distance = 20.0
+			d.contact_damage = 0.0
+			d.meat_amount = 2
+			d.spawn_weight = 3
+			d.aggressive = false
+		"horse":
+			d.key = "horse"
+			d.display_name = "Лошадь"
+			d.health = 4
+			d.speed = 7.0
+			d.reaction_distance = 14.0
+			d.contact_damage = 0.0
+			d.meat_amount = 6
+			d.spawn_weight = 1
+			d.aggressive = false
+		"bull":
+			d.key = "bull"
+			d.display_name = "Бык"
+			d.health = 5
+			d.speed = 5.0
+			d.reaction_distance = 11.0
+			d.contact_damage = 16.0
+			d.meat_amount = 8
+			d.spawn_weight = 1
+			d.aggressive = true
+		"wolf":
+			d.key = "wolf"
+			d.display_name = "Волк"
+			d.health = 3
+			d.speed = 7.0
+			d.reaction_distance = 18.0
+			d.contact_damage = 12.0
+			d.meat_amount = 3
+			d.spawn_weight = 2
+			d.aggressive = true
+		"snow_leopard":
+			d.key = "snow_leopard"
+			d.display_name = "Снежный барс"
+			d.health = 4
+			d.speed = 7.5
+			d.reaction_distance = 16.0
+			d.contact_damage = 18.0
+			d.meat_amount = 5
+			d.spawn_weight = 1
+			d.aggressive = true
+		"otter":
+			d.key = "otter"
+			d.display_name = "Выдра"
+			d.health = 1
+			d.speed = 5.0
+			d.reaction_distance = 12.0
+			d.contact_damage = 0.0
+			d.meat_amount = 2
+			d.spawn_weight = 2
+			d.aggressive = false
 	return d
