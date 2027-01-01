@@ -12,6 +12,11 @@ const PLOT_COUNT := 6
 
 var _built: Node3D
 var _rng := RandomNumberGenerator.new()
+## --- блок 2: фонари, патрули рабочих
+var _lantern_lights: Array = []
+var _lantern_heads: Array = []
+var _agents: Array = [] ## {node, home, target, phase}
+var _time: float = 0.0
 
 
 static func plot_position(index: int) -> Vector2:
@@ -34,12 +39,59 @@ func refresh() -> void:
 	_built = Node3D.new()
 	_built.name = "VillageBuilt"
 	add_child(_built)
+	_lantern_lights.clear()
+	_lantern_heads.clear()
+	_agents.clear()
 	_build_shop()
 	_build_warehouse()
 	for i in PLOT_COUNT:
 		_build_plot(i)
 	_build_factory_site()
+	_build_fences()
+	_build_lanterns()
 	_build_workers()
+
+
+## Ночь: фонари светят. Рабочие патрулируют у своих точек (блок 2).
+func _process(delta: float) -> void:
+	_time += delta
+	var phase := clampf(GameState.day_clock / GameState.DAY_LENGTH, 0.0, 1.0)
+	var night := 1.0 - smoothstep(-0.06, 0.28, sin(phase * TAU))
+	for l in _lantern_lights:
+		if l is OmniLight3D and is_instance_valid(l):
+			(l as OmniLight3D).light_energy = 2.3 * night * (1.0 + 0.05 * sin(_time * 7.0 + float((l as Node).get_index())))
+	for m in _lantern_heads:
+		if m is StandardMaterial3D:
+			(m as StandardMaterial3D).emission_energy_multiplier = 0.25 + 2.2 * night
+	_update_agents(delta)
+
+
+func _update_agents(delta: float) -> void:
+	for a in _agents:
+		var node: Node3D = a["node"]
+		if node == null or not is_instance_valid(node):
+			continue
+		var home: Vector3 = a["home"]
+		var target: Vector3 = a["target"]
+		var to := target - node.global_position
+		to.y = 0.0
+		var d := to.length()
+		if d < 0.6:
+			var away := Vector3(_rng.randf_range(-1.0, 1.0), 0, _rng.randf_range(-1.0, 1.0))
+			if away.length() < 0.01:
+				away = Vector3.RIGHT
+			var nt: Vector3 = home + away.normalized() * _rng.randf_range(2.5, 7.0)
+			nt.y = TerrainMath.height_at(nt.x, nt.z)
+			a["target"] = nt
+			continue
+		var dir := to / d
+		node.global_position += dir * delta * 1.35
+		node.global_position.y = TerrainMath.height_at(node.global_position.x, node.global_position.z)
+		node.rotation.y = lerp_angle(node.rotation.y, atan2(-dir.x, -dir.z), 1.0 - exp(-delta * 6.0))
+		var ph: float = float(a["phase"]) + delta * 7.0
+		a["phase"] = ph
+		node.position.y = node.global_position.y + absf(sin(ph)) * 0.05
+		node.rotation.z = sin(ph) * 0.05
 
 
 # ------------------------------------------------------------------ помощники
@@ -252,6 +304,7 @@ func _build_factory_site() -> void:
 	chim_mi.material_override = _std(Color(0.45, 0.32, 0.28), 0.9)
 	chim_mi.position = Vector3(2.8, 6.1, -1.6)
 	root.add_child(chim_mi)
+	_build_smoke(root, Vector3(2.8, 7.5, -1.6))
 	_add_box(root, Vector3(2.4, 2.8, 0.14), Vector3(-1.5, 1.4, 3.52), _std(Color(0.25, 0.24, 0.24), 0.8))
 	_sign(root, "ЗАВОД", Vector3(0, 6.4, 0), 0.014, Color(0.878, 0.643, 0.294))
 	_collision(root, Vector3.ZERO, 5.6, 4.6)
@@ -261,9 +314,9 @@ func _build_factory_site() -> void:
 
 func _build_workers() -> void:
 	var roles := [
-		{"key": "hunter", "label": "Охотник", "color": Color(0.30, 0.48, 0.24), "anchor": TerrainMath.WAREHOUSE_POS, "off": Vector3(5.5, 0, 3.5)},
-		{"key": "butcher", "label": "Мясник", "color": Color(0.62, 0.30, 0.22), "anchor": TerrainMath.FACTORY_POS, "off": Vector3(6.5, 0, 4.0)},
-		{"key": "seller", "label": "Продавец", "color": Color(0.28, 0.42, 0.62), "anchor": SHOP_POS, "off": Vector3(4.6, 0, 3.2)},
+		{"key": "hunter", "label": "Охотник", "color": Color(0.30, 0.48, 0.24), "anchor": TerrainMath.WAREHOUSE_POS, "off": Vector3(5.5, 0, 3.5), "roam": Vector2(24.0, -40.0)},
+		{"key": "butcher", "label": "Мясник", "color": Color(0.62, 0.30, 0.22), "anchor": TerrainMath.FACTORY_POS, "off": Vector3(6.5, 0, 4.0), "roam": TerrainMath.FACTORY_POS},
+		{"key": "seller", "label": "Продавец", "color": Color(0.28, 0.42, 0.62), "anchor": SHOP_POS, "off": Vector3(4.6, 0, 3.2), "roam": SHOP_POS},
 	]
 	for role in roles:
 		var count := int(GameState.workers.get(role["key"], 0))
@@ -271,14 +324,17 @@ func _build_workers() -> void:
 		var off: Vector3 = role["off"]
 		for i in count:
 			var p := anchor + Vector2(off.x + float(i) * 1.3, off.z + 0.4 * float(i % 2))
-			_build_worker_figure(
+			var fig := _build_worker_figure(
 				TerrainMath.ground_pos(p.x, p.y),
 				String(role["label"]),
 				role["color"]
 			)
+			var roam_xz: Vector2 = role["roam"]
+			_agents.append({"node": fig, "home": TerrainMath.ground_pos(roam_xz.x, roam_xz.y),
+				"target": fig.global_position, "phase": _rng.randf() * TAU})
 
 
-func _build_worker_figure(pos: Vector3, label_text: String, color: Color) -> void:
+func _build_worker_figure(pos: Vector3, label_text: String, color: Color) -> Node3D:
 	var root := Node3D.new()
 	root.name = "Worker"
 	root.position = pos
@@ -316,3 +372,133 @@ func _build_worker_figure(pos: Vector3, label_text: String, color: Color) -> voi
 	root.add_child(hat)
 	var l := _sign(root, label_text, Vector3(0, 2.25, 0), 0.007, Color(0.92, 0.94, 0.90))
 	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	return root
+
+
+# ------------------------------------------------------------- блок 2: фонари/дым/забор
+
+## Фонари деревни: столб, тёплая головка, OmniLight без теней; яркость — в _process.
+func _build_lanterns() -> void:
+	_add_lantern(_ground(SHOP_POS.x + 4.4, SHOP_POS.y + 3.6))
+	_add_lantern(_ground(SHOP_POS.x - 4.4, SHOP_POS.y + 3.6))
+	_add_lantern(_ground(TerrainMath.WAREHOUSE_POS.x + 4.8, TerrainMath.WAREHOUSE_POS.y + 4.2))
+	_add_lantern(_ground(TerrainMath.FACTORY_POS.x + 6.5, TerrainMath.FACTORY_POS.y + 5.0))
+	_add_lantern(_ground(SHOP_POS.x + 8.5, SHOP_POS.y - 6.5))
+	_add_lantern(_ground(SHOP_POS.x - 8.5, SHOP_POS.y - 6.5))
+
+
+func _add_lantern(pos: Vector3) -> void:
+	var root := Node3D.new()
+	root.name = "Lantern"
+	root.position = pos
+	_built.add_child(root)
+	var post := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.05
+	cyl.bottom_radius = 0.08
+	cyl.height = 2.7
+	cyl.radial_segments = 8
+	post.mesh = cyl
+	post.material_override = _std(Color(0.30, 0.24, 0.18), 0.9, _tex("res://assets/textures/bark.png"))
+	post.position = Vector3(0, 1.35, 0)
+	root.add_child(post)
+	var head_mat := StandardMaterial3D.new()
+	head_mat.albedo_color = Color(1.0, 0.82, 0.5)
+	head_mat.emission_enabled = true
+	head_mat.emission = Color(1.0, 0.72, 0.38)
+	head_mat.emission_energy_multiplier = 0.25
+	var head := MeshInstance3D.new()
+	var hb := BoxMesh.new()
+	hb.size = Vector3(0.26, 0.34, 0.26)
+	head.mesh = hb
+	head.material_override = head_mat
+	head.position = Vector3(0, 2.85, 0)
+	head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(head)
+	_lantern_heads.append(head_mat)
+	var light := OmniLight3D.new()
+	light.name = "LanternLight"
+	light.position = Vector3(0, 2.85, 0)
+	light.light_color = Color(1.0, 0.74, 0.42)
+	light.light_energy = 0.0
+	light.omni_range = 11.0
+	light.omni_attenuation = 1.4
+	light.shadow_enabled = false
+	root.add_child(light)
+	_lantern_lights.append(light)
+
+
+## Дым из трубы завода: частицы сносит ветром WIND_DIR, растут по кривой.
+func _build_smoke(parent: Node3D, pos: Vector3) -> void:
+	var p := GPUParticles3D.new()
+	p.name = "FactorySmoke"
+	p.amount = 26
+	p.lifetime = 3.4
+	p.explosiveness = 0.0
+	p.position = pos
+	var pm := ParticleProcessMaterial.new()
+	pm.direction = Vector3(0.15, 1.0, 0.1)
+	pm.spread = 10.0
+	pm.gravity = Vector3(TerrainMath.WIND_DIR.x * 0.7, 0.55, TerrainMath.WIND_DIR.y * 0.7)
+	pm.initial_velocity_min = 1.1
+	pm.initial_velocity_max = 1.7
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	pm.emission_sphere_radius = 0.3
+	var curve := Curve.new()
+	curve.add_point(Vector2(0.0, 0.4))
+	curve.add_point(Vector2(0.35, 1.0))
+	curve.add_point(Vector2(1.0, 2.1))
+	var ctex := CurveTexture.new()
+	ctex.curve = curve
+	pm.scale_curve = ctex
+	p.process_material = pm
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.38
+	mesh.height = 0.76
+	mesh.radial_segments = 8
+	mesh.rings = 5
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.62, 0.62, 0.62, 0.30)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mesh.material = mat
+	p.draw_pass_1 = mesh
+	parent.add_child(p)
+
+
+## Забор по периметру деревни r=21.5, с разрывами у тропинки (+Z) и дороги к заводу.
+func _build_fences() -> void:
+	var fence_mat := _std(Color(0.52, 0.40, 0.27), 0.95, _tex("res://assets/textures/bark.png"))
+	var body := StaticBody3D.new()
+	body.name = "VillageFence"
+	body.collision_layer = 1
+	body.collision_mask = 0
+	_built.add_child(body)
+	var radius := 21.5
+	var steps := 56
+	var prev := Vector3.ZERO
+	var have_prev := false
+	for i in range(steps + 1):
+		var ang := TAU * float(i) / float(steps)
+		var dirv := Vector2(cos(ang), sin(ang))
+		var gap := dirv.y > 0.90 or dirv.distance_to(Vector2(-0.44, -0.90)) < 0.28
+		var xz := SHOP_POS + dirv * radius
+		var gp := _ground(xz.x, xz.y)
+		if gap:
+			have_prev = false
+			continue
+		_add_box(_built, Vector3(0.13, 1.15, 0.13), gp + Vector3(0, 0.55, 0), fence_mat, Vector3(0, ang, 0))
+		var cs := CollisionShape3D.new()
+		var cyl := CylinderShape3D.new()
+		cyl.radius = 0.09
+		cyl.height = 1.15
+		cs.shape = cyl
+		cs.position = gp + Vector3(0, 0.58, 0)
+		body.add_child(cs)
+		if have_prev:
+			var mid := (prev + gp) * 0.5 + Vector3(0, 0.78, 0)
+			var d := gp - prev
+			d.y = 0.0
+			_add_box(_built, Vector3(d.length(), 0.09, 0.05), mid, fence_mat, Vector3(0, atan2(-d.z, d.x), 0))
+		prev = gp
+		have_prev = true

@@ -34,6 +34,16 @@ var _sky_mat: ProceduralSkyMaterial
 var _env: Environment
 var _fire_light: OmniLight3D
 var _day_factor: float = 1.0
+## --- блок 2: звёзды, дождь, утренний туман, вода
+var _fog_depth_ok: bool = false
+var _star_mat: StandardMaterial3D
+var _stars: MeshInstance3D
+var _rain: GPUParticles3D
+var _raining: bool = false
+var _rain_k: float = 0.0 ## 0 сухо .. 1 дождь (плавно)
+var _rain_timer: float = 0.0
+var _clear_timer: float = 75.0 ## первый дождь — через ~75 с игры
+var _water_mat: BaseMaterial3D
 var _time: float = 0.0
 var _play_started_at: float = -100.0
 var _autosave_t: float = 0.0
@@ -64,6 +74,7 @@ func _ready() -> void:
 	add_child(wb)
 	var built: Dictionary = wb.build()
 	_fire_light = built.get("fire_light") as OmniLight3D
+	_water_mat = built.get("water_mat") as BaseMaterial3D
 
 	_player = Player.new()
 	_player.name = "Player"
@@ -304,6 +315,7 @@ func _build_environment() -> void:
 		_env.set("fog_mode", Environment.FOG_MODE_DEPTH)
 		_env.fog_depth_begin = 70.0
 		_env.fog_depth_end = 300.0
+		_fog_depth_ok = true
 	else:
 		# Старые 4.0/4.1 без глубинного тумана: близкий аналог экспонентой.
 		_env.fog_density = 0.0045
@@ -320,6 +332,8 @@ func _build_environment() -> void:
 	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	_sun.directional_shadow_max_distance = 160.0
 	add_child(_sun)
+	_build_stars()
+	_build_rain()
 
 
 func _env_has(prop: StringName) -> bool:
@@ -327,6 +341,83 @@ func _env_has(prop: StringName) -> bool:
 		if p["name"] == prop:
 			return true
 	return false
+
+
+## Звёздная сфера (блок 2): вид изнутри, следует за игроком по XZ,
+## прозрачность по ночи и дождю — в _update_sun.
+func _build_stars() -> void:
+	if not ResourceLoader.exists("res://assets/textures/stars.png"):
+		return
+	_star_mat = StandardMaterial3D.new()
+	_star_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_star_mat.albedo_texture = ResourceLoader.load("res://assets/textures/stars.png") as Texture2D
+	_star_mat.albedo_color = Color(1, 1, 1, 0)
+	_star_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_star_mat.cull_mode = BaseMaterial3D.CULL_FRONT
+	_star_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_star_mat.render_priority = -10
+	var sph := SphereMesh.new()
+	sph.radius = 280.0
+	sph.height = 560.0
+	sph.radial_segments = 24
+	sph.rings = 12
+	sph.material = _star_mat
+	_stars = MeshInstance3D.new()
+	_stars.name = "Stars"
+	_stars.mesh = sph
+	_stars.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_stars)
+
+
+## Дождь (блок 2): эмиттер висит над игроком и следует за ним.
+func _build_rain() -> void:
+	_rain = GPUParticles3D.new()
+	_rain.name = "Rain"
+	_rain.amount = 700
+	_rain.lifetime = 0.85
+	_rain.emitting = false
+	_rain.visibility_aabb = AABB(Vector3(-35, -25, -35), Vector3(70, 50, 70))
+	var pm := ParticleProcessMaterial.new()
+	pm.direction = Vector3(TerrainMath.WIND_DIR.x * 0.25, -1.0, TerrainMath.WIND_DIR.y * 0.25)
+	pm.spread = 4.0
+	pm.gravity = Vector3.ZERO
+	pm.initial_velocity_min = 26.0
+	pm.initial_velocity_max = 30.0
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	pm.emission_box_extents = Vector3(28.0, 1.0, 28.0)
+	_rain.process_material = pm
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.014, 0.55)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(0.75, 0.85, 0.95, 0.35)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	quad.material = mat
+	_rain.draw_pass_1 = quad
+	add_child(_rain)
+
+
+## Погода: сухие отрезки сменяются дождём на 50-90 с; первый — через ~75 с.
+func _update_weather(delta: float) -> void:
+	if _raining:
+		_rain_timer -= delta
+		if _rain_timer <= 0.0:
+			_raining = false
+			_clear_timer = randf_range(130.0, 260.0)
+	else:
+		_clear_timer -= delta
+		if _clear_timer <= 0.0 and _state == UiState.PLAYING:
+			_raining = true
+			_rain_timer = randf_range(50.0, 90.0)
+	_rain_k = move_toward(_rain_k, 1.0 if _raining else 0.0, delta * 0.35)
+	if _rain != null:
+		_rain.emitting = _rain_k > 0.4
+		if _player != null:
+			_rain.global_position = _player.global_position + Vector3(0, 16.0, 0)
+	if Sfx.has_method("set_rain"):
+		Sfx.call("set_rain", _raining)
 
 
 func _update_sun(_delta: float) -> void:
@@ -359,6 +450,23 @@ func _update_sun(_delta: float) -> void:
 	_env.fog_light_color = hor.lerp(top, 0.35)
 	_env.ambient_light_energy = lerpf(0.32, 0.62, day_f)
 	_env.ambient_light_color = Color(0.55, 0.63, 0.78).lerp(Color(0.85, 0.90, 0.95), day_f)
+	# Утренний туман: у рассвета (phase ~0) дымка гуще и начинается ближе.
+	var dawn_dist := minf(phase, 1.0 - phase)
+	var morning_f := clampf(1.0 - dawn_dist / 0.07, 0.0, 1.0)
+	if _fog_depth_ok:
+		var fb := lerpf(70.0, 24.0, morning_f) * (1.0 - 0.45 * _rain_k)
+		var fe := lerpf(lerpf(300.0, 130.0, morning_f), 170.0, _rain_k)
+		_env.fog_depth_begin = fb
+		_env.fog_depth_end = fe
+	# Дождь глушит солнце и сереет амбиент.
+	if _rain_k > 0.01:
+		_sun.light_energy *= 1.0 - 0.45 * _rain_k
+		_env.ambient_light_color = _env.ambient_light_color.lerp(Color(0.62, 0.66, 0.68), _rain_k * 0.5)
+	# Звёзды: видны ночью без дождя; сфера следует за игроком.
+	if _star_mat != null:
+		_star_mat.albedo_color.a = (1.0 - day_f) * (1.0 - _rain_k)
+	if _stars != null and _player != null:
+		_stars.global_position = Vector3(_player.global_position.x, 0.0, _player.global_position.z)
 
 
 # ------------------------------------------------------------------ логика
@@ -375,6 +483,9 @@ func _process(delta: float) -> void:
 		var night := 1.0 - _day_factor
 		var flicker := 1.0 + 0.13 * sin(_time * 11.0) + 0.07 * sin(_time * 23.7)
 		_fire_light.light_energy = (0.7 + 2.0 * night) * flicker
+	_update_weather(delta)
+	if _water_mat != null:
+		_water_mat.uv1_offset = Vector3(_time * 0.008, _time * 0.005, 0.0)
 
 	_autosave_t += delta
 	if _autosave_t >= 10.0:

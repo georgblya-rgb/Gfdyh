@@ -11,6 +11,7 @@ const TREE_TARGET := 240
 const GROUND_RES := 200
 
 var fire_light: OmniLight3D
+var _water_mat: StandardMaterial3D
 var tree_positions: PackedVector3Array = PackedVector3Array()
 
 var _rng := RandomNumberGenerator.new()
@@ -19,11 +20,12 @@ var _rng := RandomNumberGenerator.new()
 func build() -> Dictionary:
 	_rng.seed = 20270101
 	_build_terrain()
+	_build_lake()
 	_build_trees()
 	_build_grass()
 	_build_rocks_and_bushes()
 	_build_camp()
-	return {"fire_light": fire_light, "tree_positions": tree_positions}
+	return {"fire_light": fire_light, "tree_positions": tree_positions, "water_mat": _water_mat}
 
 
 # -------------------------------------------------------------- материалы
@@ -158,6 +160,10 @@ func _ground_color(x: float, z: float, h: float) -> Color:
 	c = c.lerp(Color(0.98, 0.94, 0.80), (1.0 - smoothstep(16.0, 28.0, vil_d)) * 0.5)
 	# Выше — каменистее.
 	c = c.lerp(Color(0.86, 0.87, 0.85), smoothstep(4.0, 9.0, h) * 0.45)
+	# Озеро: песчаный берег и мокрое дно.
+	var lake_d := Vector2(x, z).distance_to(TerrainMath.LAKE_CENTER)
+	c = c.lerp(Color(0.84, 0.78, 0.58), (1.0 - smoothstep(9.0, 16.0, lake_d)) * 0.8)
+	c = c.lerp(Color(0.55, 0.50, 0.38), (1.0 - smoothstep(4.0, 10.0, lake_d)) * 0.6)
 	# Мелкая вариация, чтобы сетка 2 м не читалась.
 	var micro: float = 0.94 + 0.06 * sin(x * 1.7 + z * 2.3) * sin(x * 0.9 - z * 1.3)
 	c.r *= micro
@@ -182,6 +188,8 @@ func _build_trees() -> void:
 		if Vector2(x, z).distance_to(TerrainMath.FACTORY_POS) < 12.0:
 			continue
 		if Vector2(x, z).distance_to(TerrainMath.WAREHOUSE_POS) < 9.0:
+			continue
+		if Vector2(x, z).distance_to(TerrainMath.LAKE_CENTER) < 13.0:
 			continue
 		if TerrainMath.path_distance(x, z) < 4.5:
 			continue
@@ -230,6 +238,24 @@ func _build_trees() -> void:
 	cone2.rings = 1
 	var trunk_mat := _std_mat(Color(0.95, 0.90, 0.85), 1.0, _tex("res://assets/textures/bark.png"))
 	var foliage_mat := _std_mat(Color(0.85, 0.95, 0.80), 1.0, _tex("res://assets/textures/foliage.png"))
+	# Берёза (4-й вид деревьев, блок 2): белый ствол + две кроны.
+	var birch_trunk := CylinderMesh.new()
+	birch_trunk.top_radius = 0.07
+	birch_trunk.bottom_radius = 0.12
+	birch_trunk.height = 3.4
+	birch_trunk.radial_segments = 7
+	var birch_crown1 := SphereMesh.new()
+	birch_crown1.radius = 1.3
+	birch_crown1.height = 2.6
+	birch_crown1.radial_segments = 8
+	birch_crown1.rings = 6
+	var birch_crown2 := SphereMesh.new()
+	birch_crown2.radius = 0.95
+	birch_crown2.height = 1.9
+	birch_crown2.radial_segments = 8
+	birch_crown2.rings = 6
+	var birch_mat := _std_mat(Color(0.97, 0.95, 0.90), 1.0, _tex("res://assets/textures/bark.png"))
+	var birch_leaf := _std_mat(Color(0.78, 0.95, 0.62), 1.0, _tex("res://assets/textures/foliage.png"))
 
 	# Группируем по чанкам 25 м: ключ -> {"0": [...], "1": [...]} по типам,
 	# плюс общий список для тел коллизий.
@@ -243,12 +269,17 @@ func _build_trees() -> void:
 		var type_key := "fb"
 		var s := _rng.randf_range(0.8, 1.35)
 		if use_glb:
-			var ti := 0
-			if part_sets.size() > 1 and _rng.randf() < 0.45:
-				ti = 1
-			type_key = str(ti)
-			var target_h := _rng.randf_range(6.5, 9.5)
-			s = target_h / float(part_sets[ti]["height"])
+			var roll := _rng.randf()
+			if roll < 0.18:
+				type_key = "birch" ## 4-й вид: берёза рядом с соснами
+				s = _rng.randf_range(0.85, 1.2)
+			else:
+				var ti := 0
+				if part_sets.size() > 1 and _rng.randf() < 0.45:
+					ti = 1
+				type_key = str(ti)
+				var target_h := _rng.randf_range(6.5, 9.5)
+				s = target_h / float(part_sets[ti]["height"])
 		var item := {"pos": p, "s": s, "rot": _rng.randf_range(0.0, TAU)}
 		if not chunks[key].has(type_key):
 			chunks[key][type_key] = []
@@ -262,6 +293,10 @@ func _build_trees() -> void:
 				_add_multimesh_part(items, trunk_mesh, trunk_mat, Vector3(0, 1.4, 0), key)
 				_add_multimesh_part(items, cone1, foliage_mat, Vector3(0, 3.6, 0), key)
 				_add_multimesh_part(items, cone2, foliage_mat, Vector3(0, 5.2, 0), key)
+			elif type_key == "birch":
+				_add_multimesh_part(items, birch_trunk, birch_mat, Vector3(0, 1.7, 0), key)
+				_add_multimesh_part(items, birch_crown1, birch_leaf, Vector3(0, 3.9, 0), key)
+				_add_multimesh_part(items, birch_crown2, birch_leaf, Vector3(0.3, 5.0, 0.2), key)
 			else:
 				var ps: Dictionary = part_sets[int(type_key)]
 				for part in ps["parts"]:
@@ -374,17 +409,44 @@ func _make_cross_mesh() -> ArrayMesh:
 
 
 func _build_grass() -> void:
-	var mat := StandardMaterial3D.new()
 	var tex := _tex("res://assets/textures/grass_blades.png")
+	var mat: Material = null
 	if tex != null:
-		mat.albedo_texture = tex
-	mat.albedo_color = Color(1, 1, 1)
-	mat.roughness = 1.0
-	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	# Alpha scissor: жёсткий край без сортировки, сглаживание даёт MSAA.
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-	mat.alpha_scissor_threshold = 0.45
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		# Трава качается ветром (блок 2): фаза — от позиции экземпляра MultiMesh,
+		# alpha-тест discard'ом (без сортировки; края сглаживает MSAA).
+		var sh := Shader.new()
+		sh.code = """
+shader_type spatial;
+render_mode cull_disabled, depth_draw_opaque, diffuse_lambert, specular_disabled;
+uniform sampler2D tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+void vertex() {
+	vec2 ip = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xz;
+	float bend = VERTEX.y * VERTEX.y;
+	float ph = ip.x * 0.35 + ip.y * 0.27;
+	VERTEX.x += (sin(TIME * 1.6 + ph) + 0.5 * sin(TIME * 3.1 + ph * 1.7)) * 0.18 * bend;
+	VERTEX.z += cos(TIME * 1.3 + ph * 1.31) * 0.12 * bend;
+}
+void fragment() {
+	vec4 c = texture(tex, UV);
+	if (c.a < 0.45) {
+		discard;
+	}
+	ALBEDO = c.rgb;
+	ROUGHNESS = 1.0;
+}
+"""
+		var sm := ShaderMaterial.new()
+		sm.shader = sh
+		sm.set_shader_parameter("tex", tex)
+		mat = sm
+	else:
+		var std := StandardMaterial3D.new()
+		std.albedo_color = Color(1, 1, 1)
+		std.roughness = 1.0
+		std.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+		std.alpha_scissor_threshold = 0.45
+		std.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat = std
 	var mesh := _make_cross_mesh()
 
 	# Плотность пучков на м² зависит от чанка: у лагеря/деревни густо, вдали редко.
@@ -406,6 +468,8 @@ func _build_grass() -> void:
 				var z := _rng.randf_range(z0, z1)
 				if Vector2(x, z).distance_to(TerrainMath.CAMP_CENTER) < 2.2:
 					continue
+				if TerrainMath.height_at(x, z) < TerrainMath.WATER_Y + 0.12:
+					continue ## под водой трава не растёт
 				var pd := TerrainMath.path_distance(x, z)
 				if pd < 1.2:
 					continue
@@ -453,6 +517,16 @@ func _build_rocks_and_bushes() -> void:
 	var bush_mat := _std_mat(Color(0.70, 0.85, 0.65), 1.0, _tex("res://assets/textures/foliage.png"))
 	_scatter_chunked(bush_mesh, bush_mat, 150, true)
 
+	# Пни (блок 2) — тем же скаттером, что камни.
+	var stump_mesh := CylinderMesh.new()
+	stump_mesh.top_radius = 0.24
+	stump_mesh.bottom_radius = 0.30
+	stump_mesh.height = 0.55
+	stump_mesh.radial_segments = 9
+	var stump_mat := _std_mat(Color(0.92, 0.86, 0.78), 1.0, _tex("res://assets/textures/bark.png"))
+	_scatter_chunked(stump_mesh, stump_mat, 70, false)
+	_build_logs()
+
 
 func _scatter_chunked(mesh: Mesh, mat: Material, count: int, is_bush: bool) -> void:
 	var by_chunk := {}
@@ -469,6 +543,8 @@ func _scatter_chunked(mesh: Mesh, mat: Material, count: int, is_bush: bool) -> v
 		if Vector2(x, z).distance_to(TerrainMath.FACTORY_POS) < 9.0:
 			continue
 		if Vector2(x, z).distance_to(TerrainMath.WAREHOUSE_POS) < 7.0:
+			continue
+		if Vector2(x, z).distance_to(TerrainMath.LAKE_CENTER) < 12.0:
 			continue
 		if TerrainMath.path_distance(x, z) < 2.0:
 			continue
@@ -505,6 +581,66 @@ func _scatter_chunked(mesh: Mesh, mat: Material, count: int, is_bush: bool) -> v
 		var center := Vector3(cx, 2.0, cz)
 		mmi.custom_aabb = AABB(center - Vector3(CHUNK, 3.0, CHUNK), Vector3(CHUNK * 2.0, 10.0, CHUNK * 2.0))
 		add_child(mmi)
+
+
+## Валежник: лежащие стволы по лесу (блок 2; без коллизии — редкие).
+func _build_logs() -> void:
+	var log_mesh := CylinderMesh.new()
+	log_mesh.top_radius = 0.13
+	log_mesh.bottom_radius = 0.17
+	log_mesh.height = 2.8
+	log_mesh.radial_segments = 8
+	var log_mat := _std_mat(Color(0.90, 0.83, 0.72), 1.0, _tex("res://assets/textures/bark.png"))
+	var placed := 0
+	var tries := 0
+	while placed < 26 and tries < 400:
+		tries += 1
+		var x := _rng.randf_range(REF_MIN.x + 6.0, REF_MAX.x - 6.0)
+		var z := _rng.randf_range(REF_MIN.y + 6.0, REF_MAX.y - 6.0)
+		if Vector2(x, z).distance_to(TerrainMath.LAKE_CENTER) < 13.0:
+			continue
+		if Vector2(x, z).distance_to(TerrainMath.CAMP_CENTER) < 6.0:
+			continue
+		if Vector2(x, z).distance_to(TerrainMath.VILLAGE_CENTER) < 24.0:
+			continue
+		if TerrainMath.path_distance(x, z) < 3.0:
+			continue
+		var mi := _mi(log_mesh, log_mat)
+		mi.position = TerrainMath.ground_pos(x, z, 0.16)
+		mi.rotation = Vector3(0, _rng.randf_range(0.0, TAU), PI * 0.5)
+		mi.scale = Vector3.ONE * _rng.randf_range(0.8, 1.5)
+		add_child(mi)
+		placed += 1
+
+
+# ------------------------------------------------------------------ озеро
+
+## Вода: плоскость на уровне WATER_Y в котловине (блок 2). Нормалями
+## бежит рябь (uv1_offset крутит main), блик даёт низкое roughness.
+func _build_lake() -> void:
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(36.0, 36.0)
+	plane.subdivide_width = 1
+	plane.subdivide_depth = 1
+	_water_mat = StandardMaterial3D.new()
+	_water_mat.albedo_color = Color(0.14, 0.32, 0.40, 0.78)
+	_water_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_water_mat.roughness = 0.12
+	_water_mat.metallic = 0.05
+	var ntex := _tex("res://assets/textures/water_normal.png")
+	if ntex != null:
+		_water_mat.normal_enabled = true
+		_water_mat.normal_texture = ntex
+		_water_mat.normal_scale = 0.6
+	_water_mat.uv1_scale = Vector3(5.0, 5.0, 0.0)
+	_water_mat.texture_repeat = BaseMaterial3D.TEXTURE_REPEAT_ENABLED
+	var mi := MeshInstance3D.new()
+	mi.name = "Lake"
+	mi.mesh = plane
+	mi.material_override = _water_mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.position = Vector3(TerrainMath.LAKE_CENTER.x, TerrainMath.WATER_Y, TerrainMath.LAKE_CENTER.y)
+	add_child(mi)
 
 
 # ------------------------------------------------------------------ лагерь

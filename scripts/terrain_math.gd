@@ -14,6 +14,9 @@ const WAREHOUSE_POS := Vector2(15.0, -68.0)
 ## Куда дует ветер (единичный вектор в XZ, |v| = 1): запах игрока сносится
 ## по ветру — звери чуют игрока с подветренной стороны (Animal._sense_update).
 const WIND_DIR := Vector2(0.8, 0.6)
+## Озеро (блок 2): котловина у (75, 55), уровень воды WATER_Y.
+const LAKE_CENTER := Vector2(75.0, 55.0)
+const WATER_Y := -0.55
 
 ## Тропинка от лагеря (0, 30) к деревне (0, -55): лёгкое виляние по z.
 static func path_x(z: float) -> float:
@@ -28,6 +31,10 @@ static func height_at(x: float, z: float) -> float:
 	# Холмы по краям карты замыкают долину.
 	var edge: float = smoothstep(95.0, 196.0, maxf(absf(x), absf(z)))
 	h += edge * (4.5 + 2.5 * sin(x * 0.03 + 2.0) * cos(z * 0.026 - 1.0) + 1.5 * sin((x + z) * 0.045))
+	# Озеро: гауссова котловина, дно уходит ниже уровня воды.
+	var ld := Vector2(x, z).distance_to(LAKE_CENTER)
+	var lake_k := exp(-(ld * ld) / 110.0)
+	h = lerpf(h, -1.35, lake_k * 0.92)
 	# Ровные площадки: деревня, лагерь и коридор тропинки.
 	var flat := 0.0
 	flat = maxf(flat, _flatten_factor(Vector2(x, z), VILLAGE_CENTER, 20.0, 34.0))
