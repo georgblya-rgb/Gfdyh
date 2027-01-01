@@ -559,7 +559,7 @@ func _collect_preps() -> void:
 	for key in _inflight.keys():
 		var task_id := int(_inflight[key])
 		if WorkerThreadPool.is_task_completed(task_id):
-			var res: Variant = WorkerThreadPool.get_task_result(task_id)
+			var res: Variant = WorkerThreadPool.wait_for_task_completion(task_id)
 			if res is Dictionary:
 				_prepped[key] = res
 			_inflight.erase(key)
