@@ -39,6 +39,12 @@ var _day_factor: float = 1.0
 var _fog_depth_ok: bool = false
 var _star_mat: StandardMaterial3D
 var _stars: MeshInstance3D
+var _shafts_root: Node3D
+var _shaft_mat: StandardMaterial3D
+var _shafts_on: bool = false
+var _ambient: GPUParticles3D
+var _ambient_mode: String = ""
+var _ambient_mats: Dictionary = {}
 var _rain: GPUParticles3D
 var _raining: bool = false
 var _rain_k: float = 0.0 ## 0 сухо .. 1 дождь (плавно)
@@ -383,9 +389,22 @@ func _build_environment() -> void:
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	_env.ambient_light_color = Color(0.85, 0.90, 0.95)
 	_env.ambient_light_energy = 0.55
-	# Тёплая картинка без мылящих постэффектов: ACES, bloom пока выключен.
+	# Этап 3: ACES + цветокоррекция по настроениям (_update_sun) и слабый
+	# bloom только от яркого (солнце/огонь/вспышка). Включает _apply_quality.
 	_env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	_env.adjustment_enabled = true
+	_env.adjustment_brightness = 1.0
+	_env.adjustment_contrast = 1.0
+	_env.adjustment_saturation = 1.0
+	_env.glow_hdr_threshold = 1.15
+	_env.glow_intensity = 0.35
+	_env.glow_strength = 0.8
 	_env.glow_enabled = false
+	if _env_has("volumetric_fog_enabled"):
+		_env.set("volumetric_fog_enabled", false)
+		_env.set("volumetric_fog_density", 0.012)
+		_env.set("volumetric_fog_length", 220.0)
+		_env.set("volumetric_fog_detail_spread", 1.5)
 	# Обычный туман: первые 70 м чистые, дальше мягкая дымка до 300 м.
 	_env.fog_enabled = true
 	if _env_has("fog_depth_begin"):
@@ -411,6 +430,8 @@ func _build_environment() -> void:
 	add_child(_sun)
 	_build_stars()
 	_build_rain()
+	_build_light_shafts()
+	_build_ambient_particles()
 
 
 func _env_has(prop: StringName) -> bool:
@@ -418,6 +439,157 @@ func _env_has(prop: StringName) -> bool:
 		if p["name"] == prop:
 			return true
 	return false
+
+
+## Этап 3 (2.5): ambient-частицы вокруг игрока — пыльца днём, листья
+## в сухой ветреный день, светлячки ночью. Один эмиттер, режимы
+## переключаются по времени/погоде в _update_sun; лимиты — по качеству
+## в _apply_env_quality (на Низком выключены вообще).
+func _build_ambient_particles() -> void:
+	_ambient = GPUParticles3D.new()
+	_ambient.name = "AmbientBits"
+	_ambient.amount = 0
+	_ambient.lifetime = 6.0
+	_ambient.emitting = false
+	_ambient.visibility_aabb = AABB(Vector3(-40, -15, -40), Vector3(80, 40, 80))
+	_ambient_mats["pollen"] = _ambient_material("pollen")
+	_ambient_mats["leaves"] = _ambient_material("leaves")
+	_ambient_mats["fireflies"] = _ambient_material("fireflies")
+	add_child(_ambient)
+
+
+func _ambient_material(mode: String) -> ParticleProcessMaterial:
+	var pm := ParticleProcessMaterial.new()
+	match mode:
+		"leaves":
+			pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+			pm.emission_box_extents = Vector3(16.0, 5.0, 16.0)
+			pm.direction = Vector3(TerrainMath.WIND_DIR.x * 0.6, -0.25, TerrainMath.WIND_DIR.y * 0.6)
+			pm.spread = 25.0
+			pm.gravity = Vector3(0.0, -0.55, 0.0)
+			pm.initial_velocity_min = 0.6
+			pm.initial_velocity_max = 1.4
+			pm.angular_velocity_min = -120.0
+			pm.angular_velocity_max = 120.0
+			pm.scale_min = 0.7
+			pm.scale_max = 1.3
+		"fireflies":
+			pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+			pm.emission_box_extents = Vector3(13.0, 1.6, 13.0)
+			pm.direction = Vector3(0.0, 1.0, 0.0)
+			pm.spread = 180.0
+			pm.gravity = Vector3.ZERO
+			pm.initial_velocity_min = 0.15
+			pm.initial_velocity_max = 0.5
+			pm.angular_velocity_min = -90.0
+			pm.angular_velocity_max = 90.0
+			pm.scale_min = 0.8
+			pm.scale_max = 1.6
+			pm.turbulence_enabled = true
+			pm.turbulence_noise_strength = 0.8
+			pm.turbulence_noise_scale = 1.5
+		_: # pollen
+			pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+			pm.emission_box_extents = Vector3(15.0, 3.0, 15.0)
+			pm.direction = Vector3(TerrainMath.WIND_DIR.x, 0.05, TerrainMath.WIND_DIR.y)
+			pm.spread = 40.0
+			pm.gravity = Vector3(0.0, -0.03, 0.0)
+			pm.initial_velocity_min = 0.3
+			pm.initial_velocity_max = 0.9
+			pm.angular_velocity_min = -60.0
+			pm.angular_velocity_max = 60.0
+			pm.scale_min = 0.5
+			pm.scale_max = 1.1
+			pm.turbulence_enabled = true
+			pm.turbulence_noise_strength = 0.35
+			pm.turbulence_noise_scale = 2.0
+	return pm
+
+
+func _ambient_draw(mode: String) -> Mesh:
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	match mode:
+		"leaves":
+			var q := QuadMesh.new()
+			q.size = Vector2(0.14, 0.11)
+			mat.albedo_color = Color(0.85, 0.55, 0.18, 0.9)
+			mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+			q.material = mat
+			return q
+		"fireflies":
+			var sph := SphereMesh.new()
+			sph.radius = 0.045
+			sph.height = 0.09
+			sph.radial_segments = 6
+			sph.rings = 4
+			mat.albedo_color = Color(1.7, 1.5, 0.55, 0.95)
+			sph.material = mat
+			return sph
+		_:
+			var sph2 := SphereMesh.new()
+			sph2.radius = 0.03
+			sph2.height = 0.06
+			sph2.radial_segments = 6
+			sph2.rings = 4
+			mat.albedo_color = Color(1.25, 1.18, 0.9, 0.55)
+			sph2.material = mat
+			return sph2
+
+
+func _update_ambient_mode(day_f: float) -> void:
+	if _ambient == null or _player == null:
+		return
+	_ambient.global_position = _player.global_position + Vector3(0.0, 3.5, 0.0)
+	var want := "pollen"
+	if day_f < 0.22 and _rain_k < 0.4:
+		want = "fireflies"
+	elif _rain_k < 0.05 and TerrainMath.zone_at(_player.global_position.x, _player.global_position.z) == 2:
+		want = "leaves"
+	if want != _ambient_mode:
+		_ambient_mode = want
+		_ambient.process_material = _ambient_mats[want]
+		_ambient.draw_pass_1 = _ambient_draw(want)
+		_ambient.restart()
+
+
+## Этап 3 (2.3): имитация лучей плоскостями (Android Mobile, где нет
+## объёмного тумана Forward+). Шесть мягких аддитивных плоскостей вокруг
+## игрока, наклон по азимуту солнца; видны только на touch-пресетах.
+func _build_light_shafts() -> void:
+	if not ResourceLoader.exists("res://assets/textures/light_shaft.png"):
+		return
+	_shaft_mat = StandardMaterial3D.new()
+	_shaft_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_shaft_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_shaft_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_shaft_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_shaft_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_shaft_mat.albedo_texture = ResourceLoader.load("res://assets/textures/light_shaft.png") as Texture2D
+	_shaft_mat.albedo_color = Color(1.0, 0.96, 0.85, 0.0)
+	_shaft_mat.no_depth_test = false
+	_shafts_root = Node3D.new()
+	_shafts_root.name = "LightShafts"
+	var quad := QuadMesh.new()
+	quad.size = Vector2(6.0, 26.0)
+	quad.material = _shaft_mat
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 12345
+	for i in 6:
+		var mi := MeshInstance3D.new()
+		mi.mesh = quad
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var ang := TAU * float(i) / 6.0 + rng.randf_range(-0.3, 0.3)
+		var rad := rng.randf_range(15.0, 34.0)
+		mi.position = Vector3(cos(ang) * rad, 7.0, sin(ang) * rad)
+		mi.rotation = Vector3(0.42, ang + PI * 0.5, 0.0)
+		var sc := rng.randf_range(0.8, 1.5)
+		mi.scale = Vector3(sc, rng.randf_range(0.9, 1.3), 1.0)
+		_shafts_root.add_child(mi)
+	_shafts_root.visible = false
+	add_child(_shafts_root)
 
 
 ## Звёздная сфера (блок 2): вид изнутри, следует за игроком по XZ,
@@ -539,11 +711,32 @@ func _update_sun(_delta: float) -> void:
 	if _rain_k > 0.01:
 		_sun.light_energy *= 1.0 - 0.45 * _rain_k
 		_env.ambient_light_color = _env.ambient_light_color.lerp(Color(0.62, 0.66, 0.68), _rain_k * 0.5)
+	# Этап 3 (2.6): настроения цветокоррекции. Все величины непрерывны от
+	# day_f/dusk/_rain_k — переходы плавные, ночь поднята по яркости
+	# (играбельна), дождь серее и тише по насыщенности.
+	var mood_sat := lerpf(0.85, 1.08, day_f) + dusk * 0.10
+	var mood_bri := lerpf(1.07, 1.0, day_f)
+	var mood_con := lerpf(1.02, 1.05, day_f) + dusk * 0.03
+	if _rain_k > 0.01:
+		mood_sat *= 1.0 - 0.35 * _rain_k
+		mood_bri *= 1.0 - 0.07 * _rain_k
+		mood_con *= 1.0 - 0.10 * _rain_k
+	_env.adjustment_saturation = clampf(mood_sat, 0.3, 1.4)
+	_env.adjustment_brightness = clampf(mood_bri, 0.7, 1.25)
+	_env.adjustment_contrast = clampf(mood_con, 0.85, 1.2)
+	# Лучи на телефоне: следуют за игроком, наклон по азимуту, яркость от дня.
+	if _shafts_root != null and _shaft_mat != null:
+		_shafts_root.visible = _shafts_on and day_f > 0.15
+		_shaft_mat.albedo_color.a = 0.16 * day_f * (1.0 - _rain_k) * (1.0 - dusk * 0.4)
+		if _player != null:
+			_shafts_root.global_position = Vector3(_player.global_position.x, 0.0, _player.global_position.z)
+			_shafts_root.rotation.y = azimuth
 	# Звёзды: видны ночью без дождя; сфера следует за игроком.
 	if _star_mat != null:
 		_star_mat.albedo_color.a = (1.0 - day_f) * (1.0 - _rain_k)
 	if _stars != null and _player != null:
 		_stars.global_position = Vector3(_player.global_position.x, 0.0, _player.global_position.z)
+	_update_ambient_mode(day_f)
 
 
 # ------------------------------------------------------------------ логика
@@ -969,6 +1162,43 @@ func _apply_quality(initial: bool) -> void:
 		_sun.shadow_enabled = _quality_level != "low"
 	if _world_builder != null:
 		_world_builder.set_quality_ranges(_quality_level)
+	_apply_env_quality()
+
+
+## Этап 3 (2.3/2.4): bloom и объём — по пресету; Низкое без лучей и частиц.
+func _apply_env_quality() -> void:
+	if _env == null:
+		return
+	var is_touch := _hud != null and _hud.touch_mode
+	match _quality_level:
+		"low":
+			_env.glow_enabled = false
+			_shafts_on = false
+		"medium":
+			_env.glow_enabled = true
+			_shafts_on = is_touch
+		"high":
+			_env.glow_enabled = true
+			_shafts_on = is_touch
+	# Этап 3 (2.5): лимиты частиц по качеству; на Низком — без лишнего.
+	if _rain != null:
+		_rain.amount = 380 if _quality_level == "low" else 700
+	if _ambient != null:
+		match _quality_level:
+			"low":
+				_ambient.amount = 0
+				_ambient.emitting = false
+			"medium":
+				_ambient.amount = 70
+				_ambient.emitting = true
+			"high":
+				_ambient.amount = 130
+				_ambient.emitting = true
+	if _env_has("volumetric_fog_enabled"):
+		# Настоящий объёмный туман — только Forward+ (десктоп), High.
+		_env.set("volumetric_fog_enabled", _quality_level == "high" and not is_touch)
+	if _shafts_root != null:
+		_shafts_root.visible = _shafts_on
 
 func _quality_label() -> String:
 	var lvl_name: String = QUALITY_NAMES.get(_quality_level, "Высокое")
@@ -1750,6 +1980,18 @@ func _apply_cam_preset(preset: String) -> void:
 			_player.global_position = TerrainMath.ground_pos(0.0, 28.0, 0.3)
 			_player.yaw = 0.5
 			_player.pitch = -0.05
+			if hero != null:
+				hero.set_photo_hold(true)
+		"lake":
+			_player.global_position = TerrainMath.ground_pos(58.0, 40.0, 0.6)
+			_player.yaw = -2.2
+			_player.pitch = -0.04
+			if hero != null:
+				hero.set_photo_hold(true)
+		"village":
+			_player.global_position = TerrainMath.ground_pos(0.0, -38.0, 0.6)
+			_player.yaw = 0.15
+			_player.pitch = -0.02
 			if hero != null:
 				hero.set_photo_hold(true)
 		_: # spawn

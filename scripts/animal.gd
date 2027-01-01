@@ -31,6 +31,7 @@ var _walk_phase: float = 0.0
 var _flash_time: float = 0.0
 var _dead_time: float = 0.0
 var _far_anim_acc: float = 0.0 ## этап 3: редкое обновление анимации далёких
+var _blood_burst: GPUParticles3D = null ## этап 3: переиспользуемая вспышка крови
 var _now: float = 0.0
 var _threat_pos := Vector3.ZERO
 var _threat_time: float = 0.0
@@ -388,6 +389,7 @@ func take_damage(amount: int, zone: String = "body") -> bool:
 			_leg_slow_time = 3.0
 	health -= dmg
 	_drop_blood(true)
+	_burst_blood()
 	_flash_time = 0.18
 	for m in _mats:
 		m.emission_energy_multiplier = 0.85
@@ -611,6 +613,44 @@ func _main_call(method: String, args: Array) -> void:
 		_main_ref = get_tree().get_first_node_in_group("main")
 	if _main_ref != null and _main_ref.has_method(method):
 		_main_ref.callv(method, args)
+
+
+## Этап 3 (2.5): вспышка крови при попадании — один переиспользуемый
+## one-shot эмиттер на зверя (пул из одного), без аллокаций в бою.
+func _burst_blood() -> void:
+	var p := _blood_burst
+	if p == null:
+		p = GPUParticles3D.new()
+		p.name = "BloodBurst"
+		p.amount = 16
+		p.lifetime = 0.45
+		p.one_shot = true
+		p.explosiveness = 0.9
+		p.emitting = false
+		p.visibility_aabb = AABB(Vector3(-4, -4, -4), Vector3(8, 8, 8))
+		var pm := ParticleProcessMaterial.new()
+		pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+		pm.emission_sphere_radius = 0.25
+		pm.direction = Vector3(0.0, 1.0, 0.0)
+		pm.spread = 60.0
+		pm.gravity = Vector3(0.0, -6.0, 0.0)
+		pm.initial_velocity_min = 1.2
+		pm.initial_velocity_max = 3.0
+		pm.scale_min = 0.6
+		pm.scale_max = 1.2
+		p.process_material = pm
+		var q := QuadMesh.new()
+		q.size = Vector2(0.07, 0.07)
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.albedo_color = Color(0.75, 0.08, 0.06, 0.95)
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		q.material = m
+		p.draw_pass_1 = q
+		p.position = Vector3(0.0, 1.0, 0.0)
+		add_child(p)
+		_blood_burst = p
+	p.restart()
 
 
 func _drop_blood(force: bool = false) -> void:
