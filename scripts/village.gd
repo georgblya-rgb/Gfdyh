@@ -351,12 +351,20 @@ func _split_house_mesh(am: ArrayMesh) -> ArrayMesh:
 	if arrays.is_empty():
 		return null
 	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-	var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
-	var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+	# Отсутствующие атрибуты в surface arrays лежат как null — типизированные
+	# Packed-переменные null не принимают, поэтому берём через проверку.
+	var normals := PackedVector3Array()
+	if arrays[Mesh.ARRAY_NORMAL] != null:
+		normals = arrays[Mesh.ARRAY_NORMAL]
+	var uvs := PackedVector2Array()
+	if arrays[Mesh.ARRAY_TEX_UV] != null:
+		uvs = arrays[Mesh.ARRAY_TEX_UV]
 	var colors := PackedColorArray()
 	if arrays[Mesh.ARRAY_COLOR] != null:
 		colors = arrays[Mesh.ARRAY_COLOR]
-	var idxs: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	var idxs := PackedInt32Array()
+	if arrays[Mesh.ARRAY_INDEX] != null:
+		idxs = arrays[Mesh.ARRAY_INDEX]
 	if verts.is_empty() or normals.is_empty() or uvs.is_empty():
 		return null
 	var mn := verts[0]
