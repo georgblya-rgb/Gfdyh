@@ -40,6 +40,29 @@ var _bird_t: float = 7.0
 
 
 func _ready() -> void:
+	FeatureFlags.apply_all()
+	_diag_stage("Sfx _ready: rung=%d audio=%s" % [FeatureFlags.rung, FeatureFlags.audio])
+	if FeatureFlags.rung == 43:
+		return # T4C: построение отложено — сцена вызовет activate() после паузы
+	if not FeatureFlags.audio:
+		enabled = false
+		return # звук выключен: ни плееров, ни шин, ни потоков не создаём
+	_build_all()
+	_diag_stage("Sfx _ready ок: звук построен")
+
+
+## T4C: отложенная активация (сцена-лесенка включает Sfx после паузы 3 сек).
+func activate() -> void:
+	if _players.is_empty() and _wind_player == null and FeatureFlags.audio:
+		_build_all()
+
+
+func _diag_stage(text: String) -> void:
+	if FeatureFlags.rung >= 40:
+		FeatureFlags.write_last_stage("[%s] %s" % [Time.get_datetime_string_from_system(), text])
+
+
+func _build_all() -> void:
 	_ensure_buses()
 	for i in 10:
 		var p := AudioStreamPlayer.new()
@@ -71,7 +94,7 @@ func _ready() -> void:
 
 
 func set_enabled(value: bool) -> void:
-	enabled = value
+	enabled = value and FeatureFlags.audio
 	if not enabled:
 		for p in _players:
 			p.stop()
@@ -172,6 +195,8 @@ func play(stream: AudioStreamWAV, volume_db: float = -8.0, pitch: float = 1.0) -
 		return
 	var p := _players[_idx]
 	_idx = (_idx + 1) % _players.size()
+	if p.playing:
+		p.stop() # не меняем поток на играющем плеере (подозрение на краш AudioTrack)
 	p.stream = stream
 	p.volume_db = volume_db
 	p.pitch_scale = pitch
@@ -237,7 +262,7 @@ func _wav(samples: PackedFloat32Array, loop: bool = false) -> AudioStreamWAV:
 	w.stereo = false
 	if loop:
 		w.loop_mode = AudioStreamWAV.LOOP_FORWARD
-		w.loop_end = samples.size()
+		w.loop_end = maxi(0, samples.size() - 1)
 	var bytes := PackedByteArray()
 	bytes.resize(samples.size() * 2)
 	for i in samples.size():

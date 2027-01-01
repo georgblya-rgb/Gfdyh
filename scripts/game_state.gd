@@ -151,8 +151,14 @@ signal village_changed
 
 
 func _ready() -> void:
+	FeatureFlags.apply_all()
+	var diag := FeatureFlags.rung >= 40
+	if diag:
+		FeatureFlags.write_last_stage("[%s] GameState _ready: перед load_save" % Time.get_datetime_string_from_system())
 	_reset_defaults()
 	load_save()
+	if diag:
+		FeatureFlags.write_last_stage("[%s] GameState _ready ок" % Time.get_datetime_string_from_system())
 
 
 func _empty_stock() -> Dictionary:

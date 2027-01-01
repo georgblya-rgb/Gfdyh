@@ -142,10 +142,12 @@ func _boot_overlay_init() -> void:
 
 
 func _boot_stage(text: String) -> void:
-	FeatureFlags.write_last_stage(text)
-	FeatureFlags.boot_log("stage: " + text)
+	var stamp := Time.get_datetime_string_from_system()
+	var line := "[%s] %s" % [stamp, text]
+	FeatureFlags.write_last_stage(line)
+	FeatureFlags.boot_log("stage: " + line)
 	if _boot_label != null:
-		_boot_label.text = "Этап загрузки:\n" + text
+		_boot_label.text = "Этап загрузки:\n" + text + "\n" + stamp
 	if _boot_layer != null:
 		await get_tree().process_frame
 		await get_tree().process_frame
@@ -160,19 +162,24 @@ func _boot_overlay_done() -> void:
 
 func _ready() -> void:
 	add_to_group("main")
+	await _boot_stage("старт _ready")
 	_parse_args()
 	FeatureFlags.apply_all()
 	FeatureFlags.mark_boot_start()
 	_boot_overlay_init()
+	await _boot_stage("перед _setup_input")
 	_setup_input()
+	await _boot_stage("перед _build_environment (среда)")
 	_build_environment()
 	FeatureFlags.boot_log("env_done")
 	await _boot_stage("1/6 Среда готова")
-	if FeatureFlags.rung == 5:
+	if FeatureFlags.rung % 10 == 5:
 		_rung_early = true
+		await _boot_stage("перед созданием HUD (меню без мира)")
 		_hud = GameHud.new()
 		_hud.force_touch_ui = _force_touch
 		add_child(_hud)
+		await _boot_stage("HUD создан, перед show_start()")
 		_hud.show_start()
 		await _boot_stage("МЕНЮ БЕЗ МИРА (T5)")
 		_boot_overlay_done()
@@ -210,7 +217,7 @@ func _ready() -> void:
 	_village_world = VillageWorld.new()
 	_village_world.name = "VillageWorld"
 	add_child(_village_world)
-	if FeatureFlags.rung == 6:
+	if FeatureFlags.rung % 10 == 6:
 		await _boot_stage("3/6 Деревня пропущена (T6)")
 	else:
 		_village_world.build_all()
@@ -240,7 +247,7 @@ func _ready() -> void:
 
 	_load_all_animal_data()
 	_spawn_initial_animals()
-	await _boot_stage("5/6 Звери пропущены (T6)" if FeatureFlags.rung == 6 else "5/6 Звери готовы")
+	await _boot_stage("5/6 Звери пропущены (T6)" if FeatureFlags.rung % 10 == 6 else "5/6 Звери готовы")
 
 	_hud = GameHud.new()
 	_hud.force_touch_ui = _force_touch
@@ -871,7 +878,7 @@ func _process(delta: float) -> void:
 	_spawn_t += delta
 	if _spawn_t >= 2.0:
 		_spawn_t = 0.0
-		if _animals.size() < ANIMAL_MAX and _state != UiState.PAUSED and FeatureFlags.rung != 6:
+		if _animals.size() < ANIMAL_MAX and _state != UiState.PAUSED and FeatureFlags.rung % 10 != 6:
 			_spawn_animal()
 			if _state == UiState.START or _state == UiState.SHOP or _state == UiState.VILLAGE:
 				var a := _animals[_animals.size() - 1]
@@ -1769,7 +1776,7 @@ func _pick_animal_data() -> AnimalData:
 
 
 func _spawn_initial_animals() -> void:
-	if FeatureFlags.rung == 6:
+	if FeatureFlags.rung % 10 == 6:
 		return ## T6: мир без животных
 	# КРАШ-ФИКС: в _ready спавним только героя у лагеря (фон меню).
 	# Остальные — потоково после меню (_spawn_rest_deferred), без
@@ -1780,7 +1787,7 @@ func _spawn_initial_animals() -> void:
 ## Доспавн до ANIMAL_MAX по 2 зверя в кадр (загрузка моделей не висит
 ## на стартовом экране; ошибки одной модели не должны ронять старт).
 func _spawn_rest_deferred() -> void:
-	if FeatureFlags.rung == 6:
+	if FeatureFlags.rung % 10 == 6:
 		return ## T6: мир без животных
 	var guard := 0
 	while _animals.size() < ANIMAL_MAX and guard < 400:

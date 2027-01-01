@@ -21,6 +21,10 @@ on:
         description: "Лесенка T1-T7 одним прогоном: введи true"
         required: false
         default: ""
+      build_ladder2:
+        description: "Лесенка-2: T4A-T4E, T5A, F5-F7/FULL с защитной правкой: введи true"
+        required: false
+        default: ""
 
 env:
   GODOT_VERSION: "4.8-stable"
@@ -863,6 +867,174 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-ladder-${{ github.run_number }}
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  ladder2:
+    name: Test ladder T4 split + FIX
+    if: inputs.build_ladder2 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-34 platforms;android-35 build-tools;34.0.0 build-tools;35.0.0"
+
+      - name: Download Godot + export templates
+        run: |
+          mkdir -p /tmp/godot
+          curl -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          chmod +x "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          echo "GODOT=/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
+          curl -fsSL -o /tmp/templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          VER="${GODOT_VERSION/-stable/.stable}"
+          mkdir -p "$HOME/.local/share/godot/export_templates/$VER"
+          unzip -q /tmp/templates.tpz -d /tmp/tpz
+          if [ -d /tmp/tpz/templates ]; then
+            cp -r /tmp/tpz/templates/* "$HOME/.local/share/godot/export_templates/$VER/"
+          else
+            cp -r /tmp/tpz/* "$HOME/.local/share/godot/export_templates/$VER/"
+          fi
+
+      - name: Editor settings (SDK path) + keystore copy
+        run: |
+          set -o pipefail
+          "$GODOT" --headless --editor --path . --quit 2>&1 | tail -n 3 || true
+          SDK_PATH="$(dirname "$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n1)")"
+          SDK_ROOT="$(cd "$SDK_PATH/.." && pwd)"
+          python3 - "$SDK_ROOT" <<'PY'
+          import glob, os, sys
+          sdk = sys.argv[1]
+          files = glob.glob(os.path.expanduser("~/.local/share/godot/editor_settings-*.tres")) + glob.glob(os.path.expanduser("~/.config/godot/editor_settings-*.tres"))
+          key = "export/android/android_sdk_path"
+          for path in files:
+              text = open(path, encoding="utf-8").read()
+              if key in text:
+                  continue
+              line = '%s = "%s"\n' % (key, sdk)
+              if "[resource]" in text:
+                  text = text.replace("[resource]", "[resource]\n" + line, 1)
+              else:
+                  text += line
+              open(path, "w", encoding="utf-8").write(text)
+          PY
+          cp debug.keystore /tmp/debug.keystore
+          echo "editor configured"
+
+      - name: Build ladder2 T4A-T4E T5A F5-F7 FULL (one run)
+        run: |
+          set -o pipefail
+          cp project.godot /tmp/project.godot.orig
+          cp features.cfg /tmp/features.cfg.orig
+          cp export_presets.cfg /tmp/export_presets.cfg.orig
+          python3 ladder/gen_wavs.py
+          ls -la ladder/gen
+          "$GODOT" --headless --path . --import 2>&1 | tail -n 2
+          mkdir -p out build/ladder
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
+          for spec in T4A T4B T4C T4D T4E T5A F5 F6 F7 FULL; do
+            stem="$(printf '%s' "$spec" | tr '[:upper:]' '[:lower:]')"
+            echo "===== LADDER2 $spec ($stem) ====="
+            cp /tmp/project.godot.orig project.godot
+            cp /tmp/features.cfg.orig features.cfg
+            cp "ladder/presets/$stem.cfg" export_presets.cfg
+            python3 - "$spec" <<'PY'
+          import os, re, sys
+          spec = sys.argv[1]
+          SPECS = {
+              "T4A": dict(scene="res://ladder/tone_only.tscn", rung=41, driver="real", autoload=True, audio=True, animals=False, gl=True, allf=False),
+              "T4B": dict(scene="res://ladder/idle_autoload.tscn", rung=42, driver="Dummy", autoload=True, audio=False, animals=False, gl=True, allf=False),
+              "T4C": dict(scene="res://ladder/autoload_seq.tscn", rung=43, driver="real", autoload=True, audio=True, animals=False, gl=True, allf=False),
+              "T4D": dict(scene="res://ladder/sfx_stages.tscn", rung=44, driver="real", autoload=True, audio=True, animals=False, gl=True, allf=False),
+              "T4E": dict(scene="res://ladder/gen_play.tscn", rung=45, driver="real", autoload=False, audio=True, animals=False, gl=True, allf=False),
+              "T5A": dict(scene="res://scenes/main.tscn", rung=51, driver="Dummy", autoload=True, audio=False, animals=False, gl=False, allf=False),
+              "F5": dict(scene="res://scenes/main.tscn", rung=5, driver="real", autoload=True, audio=True, animals=False, gl=False, allf=False),
+              "F6": dict(scene="res://scenes/main.tscn", rung=6, driver="real", autoload=True, audio=True, animals=False, gl=False, allf=False),
+              "F7": dict(scene="res://scenes/main.tscn", rung=7, driver="real", autoload=True, audio=True, animals=True, gl=False, allf=False),
+              "FULL": dict(scene="res://scenes/main.tscn", rung=0, driver="real", autoload=True, audio=True, animals=True, gl=False, allf=True),
+          }
+          sp = SPECS[spec]
+          run = os.environ.get("GITHUB_RUN_NUMBER", "0")
+          p = "export_presets.cfg"; s = open(p, encoding="utf-8").read()
+          repl = {
+              "keystore/debug": 'keystore/debug="/tmp/debug.keystore"',
+              "keystore/debug_password": 'keystore/debug_password="android"',
+              "keystore/debug_user": 'keystore/debug_user="androiddebugkey"',
+          }
+          for k, v in repl.items():
+              lines = s.splitlines()
+              for i, ln in enumerate(lines):
+                  if ln.startswith(k + "="):
+                      lines[i] = v
+              s = "\n".join(lines) + "\n"
+          s = re.sub(r"version/code=\d+", "version/code=" + run, s, count=1)
+          open(p, "w", encoding="utf-8").write(s)
+          p = "project.godot"; s = open(p, encoding="utf-8").read()
+          s = re.sub(r'run/main_scene="[^"]*"', 'run/main_scene="' + sp["scene"] + '"', s, count=1)
+          s = re.sub(r'config/version="[^"]*"', 'config/version="0.2.0.' + run + '"', s, count=1)
+          if sp["gl"]:
+              s = re.sub(r'rendering_method="[^"]*"', 'rendering_method="gl_compatibility"', s, count=1)
+              s = re.sub(r'rendering_method\.mobile="[^"]*"', 'rendering_method.mobile="gl_compatibility"', s, count=1)
+          if not sp["autoload"]:
+              s = re.sub(r"\n\[autoload\][^\[]*(?=\n\[)", "\n", s, count=1)
+          if sp["driver"] == "Dummy":
+              if "driver/driver=" in s:
+                  s = re.sub(r"(?m)^driver/driver=.*$", 'driver/driver="Dummy"', s)
+              elif "[audio]" in s:
+                  s = s.replace("[audio]", '[audio]\n\ndriver/driver="Dummy"', 1)
+              else:
+                  s += '\n[audio]\n\ndriver/driver="Dummy"\n'
+          else:
+              s = re.sub(r"(?m)^driver/driver=.*\n", "", s)
+          open(p, "w", encoding="utf-8").write(s)
+          keys = ["pbr","terrain_noise","glow","volumetric","light_shafts","ambient_particles","blood_burst","color_moods","animal_models","audio"]
+          vals = {k: sp["allf"] for k in keys}
+          if not sp["allf"]:
+              vals["audio"] = sp["audio"]
+              vals["animal_models"] = sp["animals"]
+          lines = ["[features]", "rung=%d" % sp["rung"]] + ["%s=%s" % (k, "true" if vals[k] else "false") for k in keys]
+          open("features.cfg", "w", encoding="utf-8").write("\n".join(lines) + "\n")
+          print("ladder2 %s patched rung=%d driver=%s autoload=%s" % (spec, sp["rung"], sp["driver"], sp["autoload"]))
+          PY
+            "$GODOT" --headless --path . --export-debug "Android" "build/ladder/$stem.apk" 2>&1 | tail -n 4
+            if [ -f "build/ladder/$stem.apk" ]; then
+              "$BT/zipalign" -f -P 16 -v 4 "build/ladder/$stem.apk" "build/ladder/$stem-aligned.apk"
+              "$BT/apksigner" sign --ks /tmp/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out "out/$spec.apk" "build/ladder/$stem-aligned.apk"
+              "$BT/zipalign" -c -P 16 -v 4 "out/$spec.apk" >/dev/null 2>&1 && echo "::error::$spec align16=OK" || echo "::error::$spec align16=BAD"
+              unzip -l "out/$spec.apk" | grep -q "lib/arm64-v8a/libgodot_android.so" && echo "::error::$spec so=OK" || echo "::error::$spec so=MISSING"
+              "$BT/apksigner" verify "out/$spec.apk" >/dev/null 2>&1 && echo "::error::$spec sign=OK" || echo "::error::$spec sign=BAD"
+              "$BT/aapt2" dump badging "out/$spec.apk" 2>/dev/null | grep -E "^package:|^sdkVersion:|^targetSdkVersion:|^native-code:" | tr '\n' ' ' | sed "s/^/::error::$spec badging: /"
+            else
+              echo "::error::$spec EXPORT FAILED (no apk)"
+            fi
+          done
+          cp /tmp/export_presets.cfg.orig export_presets.cfg
+          cp /tmp/project.godot.orig project.godot
+          cp /tmp/features.cfg.orig features.cfg
+          ls -la out
+
+      - name: Ladder2 README into artifact
+        if: always()
+        run: |
+          printf '%s\n' "ТЕСТОВАЯ ЛЕСЕНКА-2 (T4 разрезан + T5A + сборки с защитной правкой):" "T4A.apk - куб+тон из кода (сначала без лупа, потом с лупом), БЕЗ autoload" "T4B.apk - куб+все autoload, звук Dummy, Sfx ничего не создаёт" "T4C.apk - autoload по одному с паузой 3 сек (GameState при старте, Sfx через activate)" "T4D.apk - весь настоящий звук Sfx по одному: ветер/музыка/выстрелы/дождь/двигатель" "T4E.apk - звук только из WAV-файлов, без синтеза и autoload" "T5A.apk - меню без мира, звук полностью выключен (Dummy+Sfx inert), autoload оставлены (без них main.gd не компилируется)" "F5/F6/F7.apk - меню/мир/мир+звери с защитной правкой Sfx (зажим loop_end, стоп перед сменой потока)" "FULL.apk - полная игра с защитной правкой, все функции включены" "" "Каждая сборка на экране пишет этап+время ПЕРЕД действием и в файл; если вылетело — запусти тот же APK ещё раз: большой экран покажет последний этап, кнопка Скопировать - в буфер." "Ответь одной строкой: какие открылись до конца, на каком этапе умерло (и что было написано)." > out/README.txt
+          ls -la out
+
+      - name: Upload ladder2
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-ladder2-${{ github.run_number }}
           path: out/
           if-no-files-found: ignore
           retention-days: 30
