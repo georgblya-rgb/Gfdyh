@@ -312,7 +312,7 @@ jobs:
     needs: test
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     env:
       FEATURE_FLAGS_INPUT: ${{ inputs.emulator_flags }}
     steps:
@@ -437,16 +437,30 @@ jobs:
           sdkmanager "emulator" "system-images;android-34;default;x86_64" 2>&1 | tail -n 3
           echo no | avdmanager create avd -n test -k "system-images;android-34;default;x86_64" -d pixel_6 2>&1 | tail -n 3 || echo no | avdmanager create avd -n test -k "system-images;android-34;default;x86_64" 2>&1 | tail -n 3
           nohup emulator -avd test -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot > emulator.log 2>&1 &
-          adb wait-for-device
+          sleep 20
+          if ! pgrep -f "emulator.*-avd test" >/dev/null; then
+            echo "::error::emulator process died at start; log tail:"
+            tail -n 30 emulator.log || true
+            exit 1
+          fi
+          adb wait-for-device &
+          WAITPID=$!
+          sleep 60
+          kill $WAITPID 2>/dev/null || true
           B=""
-          for i in $(seq 1 72); do
+          for i in $(seq 1 110); do
+            if ! pgrep -f "emulator.*-avd test" >/dev/null; then
+              echo "::error::emulator died during boot at try $i; log tail:"
+              tail -n 30 emulator.log || true
+              exit 1
+            fi
             B=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
             [ "$B" = "1" ] && break
             sleep 5
           done
           echo "boot_completed=[$B] after $i tries"
           tail -n 25 emulator.log || true
-          [ "$B" = "1" ] || { echo "::error::emulator did not boot in 360s"; exit 1; }
+          [ "$B" = "1" ] || { echo "::error::emulator did not boot in 550s"; exit 1; }
           adb shell settings put global window_animation_scale 0 || true
 
       - name: Install APK, launch, 60s, capture screen + logcat + boot.log
