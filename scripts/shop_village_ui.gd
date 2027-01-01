@@ -302,6 +302,18 @@ func render_village() -> void:
 	var info_label := _label(info, 15, COL_DANGER if external_unpaid else COL_MUTED, true)
 	_village_body.add_child(info_label)
 
+	# Задания старосты (этап 2): цепочка ведёт развитие деревни.
+	_village_body.add_child(_section("Задания старосты"))
+	if GameState.quest_stage >= GameState.QUEST_DEFS.size():
+		var done_card := _card_row("Цепочка завершена", "Особо крупный зверь добыт. Деревня живёт своим трудом")
+		_village_body.add_child(done_card["card"])
+	else:
+		var qd: Dictionary = GameState.QUEST_DEFS[GameState.quest_stage]
+		var qp: Dictionary = GameState.quest_progress()
+		var qcard := _card_row("%d. %s" % [GameState.quest_stage + 1, String(qd["name"])],
+			"%s\nПрогресс: %d/%d · награда %d$ у старосты" % [String(qd["desc"]), int(qp.get("cur", 0)), int(qp.get("need", 0)), int(qd["reward"])])
+		_village_body.add_child(qcard["card"])
+
 	# Склад
 	_village_body.add_child(_section("Склад"))
 	var wh_card := _card_row(

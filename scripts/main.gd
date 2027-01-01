@@ -84,6 +84,7 @@ var _track_mat: StandardMaterial3D
 var _drop_mesh: SphereMesh
 var _drop_mat: StandardMaterial3D
 var _wind_t: float = 0.0
+var _quest_t: float = 0.0
 ## --- этап 2 блок 3: приманка и засидка
 var _bait_node: MeshInstance3D = null
 var _bait_pos := Vector3.INF
@@ -634,6 +635,10 @@ func _process(delta: float) -> void:
 			_hud.set_hint(_current_hint())
 	_update_harvest(delta)
 	_update_trace_pools(delta)
+	_quest_t -= delta
+	if _quest_t <= 0.0:
+		_quest_t = 1.0
+		_check_quests()
 	_wind_t -= delta
 	if _wind_t <= 0.0:
 		_wind_t = 0.25
@@ -1356,10 +1361,42 @@ func _place_blind() -> void:
 	_hud.toast("Засидка поставлена. Присядьте (C) за ширмой", 2.5)
 
 
-## Проверка цепочки заданий старосты (этап 2): advance при выполнении.
-## Реализация — вместе с квестами; пока только проверка гигантского зверя выше.
+## Проверка цепочки заданий старосты (этап 2): награда, рост деревни,
+## при финальной стадии — спавн особо крупного медведя в горах.
 func _check_quests() -> void:
-	pass
+	var r: Dictionary = GameState.check_quests()
+	if bool(r.get("advanced", false)):
+		var st := int(r.get("stage", GameState.quest_stage))
+		if st < GameState.QUEST_DEFS.size():
+			var qd: Dictionary = GameState.QUEST_DEFS[st]
+			_hud.toast("Задание старосты выполнено! +%d$\nСледующее: %s" % [int(r.get("reward", 0)), String(qd["desc"])], 5.0)
+		else:
+			_hud.toast("Цепочка старосты завершена! +%d$\nОсобо крупный зверь добыт" % int(r.get("reward", 0)), 6.0)
+		if _village_world != null:
+			_village_world.refresh()
+	_maybe_spawn_giant()
+
+
+var _giant_spawned_flag_key := "giant_spawned"
+
+
+## Гигант появляется один раз, когда цепочка дошла до него (стадия 5):
+## огромный медведь в горах северо-запада.
+func _maybe_spawn_giant() -> void:
+	if GameState.quest_stage != 5:
+		return
+	if int(GameState.stats.get(_giant_spawned_flag_key, 0)) > 0:
+		return
+	GameState.stats[_giant_spawned_flag_key] = 1
+	GameState.save()
+	var gx := randf_range(-150.0, -110.0)
+	var gz := randf_range(-150.0, -110.0)
+	var pos := TerrainMath.ground_pos(gx, gz, 0.3)
+	var a := _spawn_animal("bear", pos, true)
+	if a != null:
+		a.golden = false
+		a.apply_giant()
+		_hud.toast("ВЕСТЬ ИЗ ГОР: там бродит ОГРОМНЫЙ медведь. Северо-запад карты!", 6.0)
 
 
 func _on_player_died() -> void:

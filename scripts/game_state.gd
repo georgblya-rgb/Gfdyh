@@ -123,6 +123,15 @@ var stats: Dictionary = {}     ## счётчики для квестов: "meat_
 var quest_stage: int = 0       ## цепочка старосты 0..6 (6 — всё пройдено)
 var baits: int = 0             ## купленные приманки (расходник)
 var has_blind: bool = false    ## засидка куплена (ставится клавишей Z)
+## Цепочка заданий старосты (этап 2): ведёт развитие деревни до гигантского зверя.
+const QUEST_DEFS := [
+	{"name": "Первая добыча", "desc": "Продайте 10 мяса в магазине (B у дороги)", "reward": 150},
+	{"name": "Свой завод", "desc": "Постройте завод у деревни (панель V)", "reward": 300},
+	{"name": "Переработка", "desc": "Продайте 5 изделий завода: колбаса, копчёности, сыровяленое, рагу", "reward": 400},
+	{"name": "Команда", "desc": "Наймите двух рабочих в деревне (V)", "reward": 500},
+	{"name": "Золотой зверь", "desc": "Добыть золотого зверя. Редкий (2%), ночью шанс втрое выше", "reward": 800},
+	{"name": "Особо крупный зверь", "desc": "В горах на северо-западе замечен огромный медведь. Добыть его — разделать тушу", "reward": 5000},
+]
 ## Настройки (живут в том же сейве, чтобы не плодить файлы).
 var quality_mode: String = "auto" ## auto | low | medium | high
 var sound_enabled: bool = true
@@ -771,6 +780,50 @@ func buy_factory_upgrade() -> Dictionary:
 
 
 ## Приманка — расходник (этап 2): ставится клавишей X, звери идут на запах.
+## Прогресс ТЕКУЩЕГО задания старосты: {"cur","need","done"}.
+func quest_progress() -> Dictionary:
+	match quest_stage:
+		0:
+			var n := mini(int(stats.get("meat_sold", 0)), 10)
+			return {"cur": n, "need": 10, "done": n >= 10}
+		1:
+			return {"cur": 1 if workshop_built else 0, "need": 1, "done": workshop_built}
+		2:
+			var ps := int(stats.get("sausage_sold", 0)) + int(stats.get("smoked_sold", 0)) + int(stats.get("dried_sold", 0)) + int(stats.get("stew_sold", 0))
+			return {"cur": mini(ps, 5), "need": 5, "done": ps >= 5}
+		3:
+			var hc := hired_count()
+			return {"cur": mini(hc, 2), "need": 2, "done": hc >= 2}
+		4:
+			var g := 0
+			for k in journal.keys():
+				g += int((journal[k] as Dictionary).get("golden", 0))
+			return {"cur": mini(g, 1), "need": 1, "done": g >= 1}
+		5:
+			var gd := int(stats.get("giant_killed", 0))
+			return {"cur": mini(gd, 1), "need": 1, "done": gd >= 1}
+	return {"cur": 1, "need": 1, "done": true}
+
+
+## Продвинуть цепочку, пока условия выполнены; награда деньгами.
+## Возвращает {"advanced": bool, "reward": int, "stage": int}.
+func check_quests() -> Dictionary:
+	var reward := 0
+	var advanced := false
+	while quest_stage < QUEST_DEFS.size():
+		var p: Dictionary = quest_progress()
+		if not bool(p.get("done", false)):
+			break
+		reward += int(QUEST_DEFS[quest_stage]["reward"])
+		quest_stage += 1
+		advanced = true
+	if advanced:
+		money += reward
+		save()
+		money_changed.emit(money)
+	return {"advanced": advanced, "reward": reward, "stage": quest_stage}
+
+
 func buy_bait() -> Dictionary:
 	if not spend(BAIT_PRICE):
 		return {"ok": false, "reason": "money"}

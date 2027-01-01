@@ -50,6 +50,7 @@ func refresh() -> void:
 	_build_fences()
 	_build_lanterns()
 	_build_workers()
+	_build_growth()
 
 
 ## Ночь: фонари светят. Рабочие патрулируют у своих точек (блок 2).
@@ -378,6 +379,151 @@ func _build_worker_figure(pos: Vector3, label_text: String, color: Color) -> Nod
 # ------------------------------------------------------------- блок 2: фонари/дым/забор
 
 ## Фонари деревни: столб, тёплая головка, OmniLight без теней; яркость — в _process.
+## Этап 2: староста (всегда) и визуальный рост деревни по цепочке заданий.
+func _build_growth() -> void:
+	# Староста у магазина: фигура + подпись. Задания — в панели деревни (V).
+	var elder := Node3D.new()
+	elder.name = "Starosta"
+	elder.position = _ground(SHOP_POS.x + 3.2, SHOP_POS.y + 2.2)
+	_build_elder(elder)
+	_built.add_child(elder)
+	var stage := GameState.quest_stage
+	if stage >= 1:
+		# Торговый навес у склада.
+		var stall := Node3D.new()
+		stall.position = _ground(TerrainMath.WAREHOUSE_POS.x + 5.5, TerrainMath.WAREHOUSE_POS.y + 1.0)
+		_build_stall(stall)
+		_built.add_child(stall)
+	if stage >= 2:
+		# Два дополнительных фонаря по тропе.
+		_add_lantern(_ground(3.5, -40.0))
+		_add_lantern(_ground(-4.0, -70.0))
+	if stage >= 3:
+		# Дровник у завода.
+		var pile := Node3D.new()
+		pile.position = _ground(TerrainMath.FACTORY_POS.x - 5.5, TerrainMath.FACTORY_POS.y + 2.0)
+		_build_woodpile(pile)
+		_built.add_child(pile)
+	if stage >= 4:
+		# Большой указатель у дороги.
+		var sign := Node3D.new()
+		sign.position = _ground(2.8, -38.0)
+		_build_sign(sign)
+		_built.add_child(sign)
+
+
+func _build_elder(root: Node3D) -> void:
+	var cloth := _std(Color(0.55, 0.42, 0.26))
+	var skin := _std(Color(0.85, 0.65, 0.5))
+	var body := MeshInstance3D.new()
+	var cm := CapsuleMesh.new()
+	cm.radius = 0.26
+	cm.height = 1.25
+	body.mesh = cm
+	body.material_override = cloth
+	body.position = Vector3(0, 0.85, 0)
+	root.add_child(body)
+	var head := MeshInstance3D.new()
+	var hm := SphereMesh.new()
+	hm.radius = 0.19
+	hm.height = 0.38
+	head.mesh = hm
+	head.material_override = skin
+	head.position = Vector3(0, 1.68, 0)
+	root.add_child(head)
+	var hat := MeshInstance3D.new()
+	var hatm := CylinderMesh.new()
+	hatm.top_radius = 0.16
+	hatm.bottom_radius = 0.30
+	hatm.height = 0.16
+	hat.mesh = hatm
+	hat.material_override = _std(Color(0.35, 0.28, 0.18))
+	hat.position = Vector3(0, 1.88, 0)
+	root.add_child(hat)
+	var lab := Label3D.new()
+	lab.text = "Староста"
+	lab.font_size = 64
+	lab.pixel_size = 0.004
+	lab.position = Vector3(0, 2.25, 0)
+	lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lab.modulate = Color(1, 0.9, 0.6)
+	root.add_child(lab)
+	root.rotation.y = PI
+
+
+func _build_stall(root: Node3D) -> void:
+	var wood := _std(Color(0.6, 0.47, 0.32))
+	var top := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(2.6, 0.12, 1.4)
+	top.mesh = bm
+	top.material_override = wood
+	top.position = Vector3(0, 0.85, 0)
+	root.add_child(top)
+	for sx in [-1.15, 1.15]:
+		var leg := MeshInstance3D.new()
+		var lm := CylinderMesh.new()
+		lm.top_radius = 0.05
+		lm.bottom_radius = 0.05
+		lm.height = 1.9
+		leg.mesh = lm
+		leg.material_override = wood
+		leg.position = Vector3(sx, 0.95, 0.55)
+		root.add_child(leg)
+	var canopy := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(2.8, 1.8)
+	pm.orientation = PlaneMesh.FACE_Z
+	canopy.mesh = pm
+	canopy.material_override = _std(Color(0.78, 0.62, 0.45))
+	canopy.position = Vector3(0, 2.0, 0)
+	canopy.rotation.x = -0.35
+	root.add_child(canopy)
+
+
+func _build_woodpile(root: Node3D) -> void:
+	var bark := _std(Color(0.55, 0.45, 0.35))
+	for row in 3:
+		for i in 4:
+			var log := MeshInstance3D.new()
+			var lm := CylinderMesh.new()
+			lm.top_radius = 0.16
+			lm.bottom_radius = 0.18
+			lm.height = 2.2
+			log.mesh = lm
+			log.material_override = bark
+			log.rotation = Vector3(0, 0, PI * 0.5)
+			log.position = Vector3(0, 0.18 + float(row) * 0.3, -0.55 + float(i) * 0.37)
+			root.add_child(log)
+
+
+func _build_sign(root: Node3D) -> void:
+	var post := MeshInstance3D.new()
+	var pm := CylinderMesh.new()
+	pm.top_radius = 0.06
+	pm.bottom_radius = 0.07
+	pm.height = 2.2
+	post.mesh = pm
+	post.material_override = _std(Color(0.6, 0.47, 0.32))
+	post.position = Vector3(0, 1.1, 0)
+	root.add_child(post)
+	var board := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(1.7, 0.45, 0.08)
+	board.mesh = bm
+	board.material_override = _std(Color(0.72, 0.62, 0.45))
+	board.position = Vector3(0, 1.85, 0)
+	root.add_child(board)
+	var lab := Label3D.new()
+	lab.text = "Деревня"
+	lab.font_size = 72
+	lab.pixel_size = 0.0035
+	lab.position = Vector3(0, 1.85, -0.08)
+	lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lab.modulate = Color(0.25, 0.18, 0.10)
+	root.add_child(lab)
+
+
 func _build_lanterns() -> void:
 	_add_lantern(_ground(SHOP_POS.x + 4.4, SHOP_POS.y + 3.6))
 	_add_lantern(_ground(SHOP_POS.x - 4.4, SHOP_POS.y + 3.6))

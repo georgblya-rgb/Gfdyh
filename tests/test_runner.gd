@@ -285,6 +285,32 @@ func _run_tests() -> void:
 	check(TerrainMath.height_at(-135.0, -135.0) > TerrainMath.height_at(0.0, 80.0) + 4.0, "зоны: горы выше луга")
 	check(TerrainMath.height_at(95.0, 55.0) < 0.6, "зоны: болото низкое")
 
+	print("-- этап 2: задания старосты --")
+	_fresh(20000)
+	check(GameState.quest_stage == 0, "квесты: старт с первого задания")
+	var money_q0 := GameState.money
+	GameState.add_item("meat", 10)
+	GameState.sell_all()
+	var qr: Dictionary = GameState.check_quests()
+	check(bool(qr["advanced"]) and GameState.quest_stage == 1 and GameState.money == money_q0 + 10 * 30 + 150, "квесты: 10 мяса -> +150$, стадия 2")
+	check(bool(GameState.build_workshop()["ok"]), "квесты: завод построен для стадии 2")
+	qr = GameState.check_quests()
+	check(GameState.quest_stage == 2, "квесты: завод -> стадия 3")
+	# Рабочие для стадии 4: дома дают слоты
+	GameState.build_or_upgrade_house("p1")
+	GameState.build_or_upgrade_house("p2")
+	GameState.hire_worker("hunter")
+	GameState.hire_worker("butcher")
+	GameState.stats["sausage_sold"] = 5
+	qr = GameState.check_quests()
+	check(GameState.quest_stage == 4, "квесты: переработка+команда -> стадия 5 (золотой зверь)")
+	GameState.record_kill("deer", true)
+	qr = GameState.check_quests()
+	check(GameState.quest_stage == 5, "квесты: золотой зверь -> финал (гигант)")
+	GameState.stats["giant_killed"] = 1
+	qr = GameState.check_quests()
+	check(GameState.quest_stage == 6 and int(qr["reward"]) == 5000, "квесты: гигант -> цепочка завершена, +5000$")
+
 	print("-- сохранение/загрузка, битый сейв --")
 	_fresh(0)
 	GameState.money = 777
