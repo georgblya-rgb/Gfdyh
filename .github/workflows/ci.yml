@@ -183,6 +183,10 @@ jobs:
         if: always()
         run: |
           clean() { sed 's/\x1b\[[0-9;]*m//g' | sed 's/%/%25/g; s/\r//g'; }
+          echo "== templates dirs"
+          find "$HOME/.local/share/godot/export_templates" -maxdepth 2 | head -n 30 | while IFS= read -r line; do
+            echo "::error file=templates::$line"
+          done
           for f in export-android.log export-windows.log; do
             [ -f "$f" ] || continue
             echo "== $f config-error context"
