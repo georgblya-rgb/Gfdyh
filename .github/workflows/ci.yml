@@ -113,11 +113,12 @@ jobs:
           chmod +x "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
           echo "GODOT=/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
           curl -fsSL -o /tmp/templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
-          VER=$("/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" --headless --version | head -n1 | awk '{print $2}' | sed 's/\.official.*//')
+          VER=$("/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" --headless --version | head -n1 | awk '{print $2}' | sed 's/^v//; s/\.official.*//')
           echo "Templates version dir: $VER"
           mkdir -p "$HOME/.local/share/godot/export_templates/$VER"
           unzip -q /tmp/templates.tpz -d /tmp/tpz
           cp -r /tmp/tpz/templates/* "$HOME/.local/share/godot/export_templates/$VER/"
+          ls -la "$HOME/.local/share/godot/export_templates/$VER/" | head -n 20
 
       - name: Configure editor settings (Android SDK path) + debug keystore
         run: |
