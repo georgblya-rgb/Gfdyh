@@ -44,8 +44,23 @@ jobs:
       - name: Fail on script errors in logs
         if: always()
         run: |
-          if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" tests.log bot.log import.log 2>/dev/null; then
-            echo "::error::Script errors found in logs"
+          fail=0
+          for f in tests.log bot.log import.log; do
+            [ -f "$f" ] || continue
+            echo "== $f"
+            grep -E "^  FAIL|ИТОГО|WATCHDOG" "$f" | head -n 30 | while IFS= read -r line; do
+              echo "::error file=$f::$line"
+            done
+            if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" "$f" >/dev/null 2>&1; then
+              grep -n -E "SCRIPT ERROR|Parse Error|Failed to load script" "$f" | head -n 25 | while IFS= read -r line; do
+                msg=$(echo "$line" | sed 's/%/%25/g; s/\r//g')
+                echo "::error file=$f::$msg"
+              done
+              fail=1
+            fi
+          done
+          if [ "$fail" = "1" ]; then
+            echo "::error::Script errors found in logs (details above)"
             exit 1
           fi
 
