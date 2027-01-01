@@ -379,12 +379,12 @@ func _stage2_checks(main: Node) -> void:
 			var pv: PackedVector3Array = pa[Mesh.ARRAY_VERTEX]
 			var pn: PackedVector3Array = pa[Mesh.ARRAY_NORMAL]
 			var puv: PackedVector2Array = pa[Mesh.ARRAY_TEX_UV]
-			var pidx: PackedInt32Array = pa[Mesh.ARRAY_INDEX]
+			# get_mesh_arrays() примитивов неиндексирован: вершины идут треугольниками.
 			var yoff := 0.5 if prim is BoxMesh else 1.5
-			for id in pidx:
-				sv.append(pv[id] + Vector3(0, yoff, 0))
-				sn.append(pn[id])
-				suv.append(puv[id])
+			for vi in pv.size():
+				sv.append(pv[vi] + Vector3(0, yoff, 0))
+				sn.append(pn[vi])
+				suv.append(puv[vi])
 		sarr[Mesh.ARRAY_VERTEX] = sv
 		sarr[Mesh.ARRAY_NORMAL] = sn
 		sarr[Mesh.ARRAY_TEX_UV] = suv
