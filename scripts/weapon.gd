@@ -482,7 +482,7 @@ func _mat(color: Color, rough: float, tex: Texture2D = null, metallic: float = 0
 	m.albedo_color = color
 	m.roughness = rough
 	m.metallic = metallic
-	m.texture_repeat = BaseMaterial3D.TEXTURE_REPEAT_ENABLED
+	m.set("texture_repeat", 1)
 	# Оружие всегда поверх мира: не клиппит в стены на близких дистанциях.
 	m.no_depth_test = true
 	m.render_priority = 5

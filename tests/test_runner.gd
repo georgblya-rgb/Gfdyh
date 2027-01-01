@@ -153,6 +153,11 @@ func _run_tests() -> void:
 	GameState.build_or_upgrade_house("p1")
 	GameState.hire_worker("hunter")
 	GameState.money = 1000
+	# wf переиспользуется из секции зарплат (там unpaid=true): сбрасываем рантайм,
+	# иначе охотник не работает первые 300 с. Часы ставим на 200: за 450 с будет
+	# ровно 2 перехода дня (300 и 600).
+	wf.reset_runtime()
+	GameState.day_clock = 200.0
 	GameState.suppress_saves = true
 	var res := wf.simulate_offline(450)
 	GameState.suppress_saves = false

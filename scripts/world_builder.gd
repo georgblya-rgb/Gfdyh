@@ -43,7 +43,7 @@ func _std_mat(color: Color, rough: float = 1.0, tex: Texture2D = null, metallic:
 	m.albedo_color = color
 	m.roughness = rough
 	m.metallic = metallic
-	m.texture_repeat = BaseMaterial3D.TEXTURE_REPEAT_ENABLED
+	m.set("texture_repeat", 1)
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	return m
 
@@ -208,7 +208,7 @@ func _build_trees() -> void:
 	# (ствол/крона своим трансформами) повторяются MultiMesh'ами по чанкам.
 	var part_sets: Array = []
 	for glb_path in ["res://assets/models/env/pine_tall_a.glb", "res://assets/models/env/pine_quaternius_1.glb"]:
-		var parts := _load_glb_parts(glb_path)
+		var parts: Array = _load_glb_parts(glb_path)
 		if not parts.is_empty():
 			var probe := ModelFitter.load_scene(glb_path)
 			var hgt := 1.0
@@ -327,7 +327,7 @@ func _load_glb_parts(path: String) -> Array:
 	var inst := ModelFitter.load_scene(path)
 	if inst == null:
 		return []
-	var parts := ModelFitter.collect_mesh_parts(inst)
+	var parts: Array = ModelFitter.collect_mesh_parts(inst)
 	inst.free()
 	return parts
 
@@ -348,7 +348,7 @@ func _add_multimesh_part_tf(items: Array, mesh: Mesh, mat: Material, part_tf: Tr
 	mmi.multimesh = mm
 	if mat != null:
 		mmi.material_override = mat
-	var parts := chunk_key.split(",")
+	var parts: PackedStringArray = chunk_key.split(",")
 	var cx := REF_MIN.x + (float(parts[0]) + 0.5) * CHUNK
 	var cz := REF_MIN.y + (float(parts[1]) + 0.5) * CHUNK
 	var center := Vector3(cx, 4.0, cz)
@@ -372,7 +372,7 @@ func _add_multimesh_part(items: Array, mesh: Mesh, mat: Material, local_offset: 
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
 	mmi.material_override = mat
-	var parts := chunk_key.split(",")
+	var parts: PackedStringArray = chunk_key.split(",")
 	var cx := REF_MIN.x + (float(parts[0]) + 0.5) * CHUNK
 	var cz := REF_MIN.y + (float(parts[1]) + 0.5) * CHUNK
 	var center := Vector3(cx, 4.0, cz)
@@ -575,7 +575,7 @@ func _scatter_chunked(mesh: Mesh, mat: Material, count: int, is_bush: bool) -> v
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
 		mmi.material_override = mat
-		var parts := key.split(",")
+		var parts: PackedStringArray = key.split(",")
 		var cx := REF_MIN.x + (float(parts[0]) + 0.5) * CHUNK
 		var cz := REF_MIN.y + (float(parts[1]) + 0.5) * CHUNK
 		var center := Vector3(cx, 2.0, cz)
@@ -633,7 +633,7 @@ func _build_lake() -> void:
 		_water_mat.normal_texture = ntex
 		_water_mat.normal_scale = 0.6
 	_water_mat.uv1_scale = Vector3(5.0, 5.0, 0.0)
-	_water_mat.texture_repeat = BaseMaterial3D.TEXTURE_REPEAT_ENABLED
+	_water_mat.set("texture_repeat", 1)
 	var mi := MeshInstance3D.new()
 	mi.name = "Lake"
 	mi.mesh = plane

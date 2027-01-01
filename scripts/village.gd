@@ -112,7 +112,7 @@ func _std(color: Color, rough: float = 0.95, tex: Texture2D = null) -> StandardM
 		m.albedo_texture = tex
 	m.albedo_color = color
 	m.roughness = rough
-	m.texture_repeat = BaseMaterial3D.TEXTURE_REPEAT_ENABLED
+	m.set("texture_repeat", 1)
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	return m
 
