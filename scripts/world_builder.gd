@@ -455,6 +455,7 @@ func _process(delta: float) -> void:
 		_eval_t = 0.25
 		_evaluate_chunks()
 	# Подготовка в воркерах, создание узлов в главном потоке с бюджетом 2 мс.
+	_collect_preps()
 	for key in _pending:
 		if _inflight.size() >= 4:
 			break
@@ -543,16 +544,25 @@ func _unload_chunk(key: String) -> void:
 
 
 func _submit_prep(key: String) -> void:
-	_inflight[key] = true
-	var err := WorkerThreadPool.add_task(Callable(self, "_prep_chunk_data").bind(key), Callable(self, "_on_chunk_prepped").bind(key))
-	if err != OK:
+	var task_id := WorkerThreadPool.add_task(Callable(self, "_prep_chunk_data").bind(key))
+	if task_id < 0:
+		# Воркеры недоступны — синхронно в главном потоке (бюджет всё равно есть).
 		_prepped[key] = _prep_chunk_data(key)
-		_inflight.erase(key)
+	else:
+		_inflight[key] = task_id
 
 
-func _on_chunk_prepped(result: Dictionary, key: String) -> void:
-	_prepped[key] = result
-	_inflight.erase(key)
+## Забрать готовые результаты воркеров (главный поток, опрос по task id).
+func _collect_preps() -> void:
+	if _inflight.is_empty():
+		return
+	for key in _inflight.keys():
+		var task_id := int(_inflight[key])
+		if WorkerThreadPool.is_task_completed(task_id):
+			var res: Variant = WorkerThreadPool.get_task_result(task_id)
+			if res is Dictionary:
+				_prepped[key] = res
+			_inflight.erase(key)
 
 
 ## ТЯЖЁЛАЯ подготовка (воркер-поток): мировые трансформы в локальные +
@@ -566,7 +576,7 @@ func _prep_chunk_data(key: String) -> Dictionary:
 			var def: Dictionary = _scatter_defs.get(kind, {})
 			if def.is_empty():
 				continue
-			var local := PackedTransform3D()
+			var local: Array[Transform3D] = []
 			for t in by_kind[kind]:
 				var lt: Transform3D = t
 				lt.origin -= center
@@ -618,7 +628,7 @@ func _prep_tree_part(out: Dictionary, items: Array, type_key: String, kind: Stri
 			for part in ps["parts"]:
 				parts.append({"mesh": part["mesh"], "mat": null, "tf": part["transform"]})
 	for part in parts:
-		var local := PackedTransform3D()
+		var local: Array[Transform3D] = []
 		for item in items:
 			var it: Dictionary = item
 			var sc: float = float(it["s"]) if imp_scale > 0.5 else float(it["h"]) / 6.5
@@ -640,7 +650,7 @@ func _create_chunk(key: String, prep: Dictionary) -> void:
 	var specs: Array = prep.get("mmis", [])
 	for spec_v in specs:
 		var spec: Dictionary = spec_v
-		var tf_list: PackedTransform3D = spec["tf"]
+		var tf_list: Array = spec["tf"]
 		if tf_list.is_empty():
 			continue
 		var mm := MultiMesh.new()
