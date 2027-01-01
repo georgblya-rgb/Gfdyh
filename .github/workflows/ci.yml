@@ -417,6 +417,20 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build/android-x86
+          # Эмулятор: Dummy аудиодрайвер - AAudio/HAL эмулятора висит/segfault.
+          # Только для x86-сборки, на устройстве остаётся AAudio.
+          python3 - <<'PY'
+          p = "project.godot"; s = open(p, encoding="utf-8").read()
+          if "driver/driver=" in s:
+              import re
+              s = re.sub(r"(?m)^driver/driver=.*$", 'driver/driver="Dummy"', s)
+          elif "[audio]" in s:
+              s = s.replace("[audio]", '[audio]\n\ndriver/driver="Dummy"', 1)
+          else:
+              s += '\n[audio]\n\ndriver/driver="Dummy"\n'
+          open(p, "w", encoding="utf-8").write(s)
+          print("audio driver = Dummy (emulator build only)")
+          PY
           "$GODOT" --headless --path . --import 2>&1 | tail -n 3
           "$GODOT" --headless --path . --export-debug "Android Emulator" build/android-x86/hunt3d-x86.apk 2>&1 | tee export-x86.log | tail -n 20
           BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
