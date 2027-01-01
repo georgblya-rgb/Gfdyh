@@ -13,6 +13,10 @@ on:
         description: "Диагностический OpenGL APK (минимальные настройки): введи true"
         required: false
         default: ""
+      emulator_boots:
+        description: "Эмуляторная проверка (x86_64): введи true"
+        required: false
+        default: ""
       build_ladder:
         description: "Лесенка T1-T7 одним прогоном: введи true"
         required: false
@@ -316,7 +320,7 @@ jobs:
   emulator:
     name: Emulator boot check (x86_64)
     needs: test
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.emulator_boots == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
