@@ -293,6 +293,92 @@ func _stage1_checks(main: Node) -> void:
 	hud.set("touch_mode", false)
 
 
+## Этап 2/3 zadanie (стр. 6): графика — эталонные системы и перенос на карту.
+func _stage2_checks(main: Node) -> void:
+	print("-- этап 2/3: графика (текстуры, трава, деревья, дома, небо, заяц) --")
+	for tex_name in ["stars", "grass_blades_b", "grass_blades_c", "spruce_branch", "rain_drop", "shingle"]:
+		check(ResourceLoader.exists("res://assets/textures/%s.png" % tex_name), "текстура2: есть " + tex_name)
+	var simg := Image.load_from_file("res://assets/textures/stars.png")
+	check(simg != null and simg.get_width() == 2048, "звёзды2: новая текстура 2048 (круглые мягкие точки)")
+	var rb_img := Image.load_from_file("res://assets/textures/grass_blades_b.png")
+	check(rb_img != null and rb_img.has_alpha(), "трава2: вид B с альфой")
+	# Трава: три вида в скаттере мира.
+	var wb = main.get("_world_builder")
+	check(wb != null, "мир2: world_builder есть")
+	if wb != null:
+		var defs: Dictionary = wb.get("_scatter_defs")
+		check(defs.has("grass") and defs.has("grass_b") and defs.has("grass_c"), "трава2: три вида пучков")
+		var fb: Dictionary = wb.get("_fb")
+		check(fb.has("spruce_mat") and fb.has("spruce_card1") and fb.has("cone3") and fb.has("birch_crown3"), "деревья2: ель-карточки, импостор 3 яруса, берёза 3 кроны")
+		var ct: Dictionary = wb.get("_chunk_trees")
+		var has_spruce := false
+		for entry_v in ct.values():
+			var entry: Dictionary = entry_v
+			if entry.has("spruce"):
+				has_spruce = true
+		check(has_spruce, "деревья2: ели распределены по чанкам")
+	# Дождь: мягкая текстура капли на квадах.
+	var rain := main.get("_rain") as GPUParticles3D
+	var rain_tex_ok := false
+	if rain != null:
+		var qm := rain.draw_pass_1 as QuadMesh
+		if qm != null and qm.material is StandardMaterial3D:
+			rain_tex_ok = (qm.material as StandardMaterial3D).albedo_texture != null
+	check(rain_tex_ok, "дождь2: квады с текстурой мягкой капли")
+	# Небо: шейдер с облаками активен при флаге clouds.
+	check(FeatureFlags.clouds, "небо2: флаг clouds включён в сборке")
+	check(main.get("_cloud_sky") != null, "небо2: облачный шейдер неба создан")
+	# Дома-модели: не белые (перекраска стены/крыша), меш разделён на 2+ поверхности.
+	var village = main.get("_village_world")
+	check(village != null, "дома2: village есть")
+	if village != null:
+		var troot := Node3D.new()
+		add_child(troot)
+		var placed := bool(village.call("_try_house_model", troot, "house_a", 6.0))
+		check(placed, "дома2: дом-модель построен")
+		if placed:
+			var white_found := false
+			var split_found := false
+			var stack: Array = [troot]
+			while not stack.is_empty():
+				var node: Node = stack.pop_back()
+				if node is MeshInstance3D:
+					var mi := node as MeshInstance3D
+					if mi.mesh != null and mi.mesh.get_surface_count() >= 2:
+						split_found = true
+					if mi.mesh != null:
+						for si in mi.mesh.get_surface_count():
+							var sm := mi.mesh.surface_get_material(si) as StandardMaterial3D
+							if sm != null and sm.albedo_texture == null:
+								var c := sm.albedo_color
+								if c.r > 0.93 and c.g > 0.93 and c.b > 0.93:
+									white_found = true
+				for ch in node.get_children():
+					stack.append(ch)
+			check(not white_found, "дома2: ни одной белой поверхности (белый дом задании стр.2)")
+			check(split_found, "дома2: меш разделён на стены и крышу")
+		troot.queue_free()
+		await get_tree().process_frame
+	# Заяц: полноценная модель без подписи-заглушки.
+	var pl = main.get("_player")
+	var rabbit := Animal.new()
+	add_child(rabbit)
+	rabbit.call("setup", AnimalData.create_default("rabbit"), pl, Vector3.ZERO)
+	var label_found := false
+	var stack2: Array = [rabbit]
+	while not stack2.is_empty():
+		var node2: Node = stack2.pop_back()
+		if node2 is Label3D and "ЗАГЛУШКА" in (node2 as Label3D).text:
+			label_found = true
+		for ch2 in node2.get_children():
+			stack2.append(ch2)
+	check(not label_found, "заяц2: модели нет подписи ЗАГЛУШКА")
+	check(rabbit.get("_voice") != null, "заяц2: голос создан")
+	check(rabbit.get("_label3d") == null, "заяц2: _label3d не создан (подпись не висит в мире)")
+	rabbit.queue_free()
+	await get_tree().process_frame
+
+
 func _run_tests() -> void:
 	print("-- экономика/склад --")
 	_fresh()
@@ -685,6 +771,7 @@ func _run_tests() -> void:
 	GameState.load_save()
 	check(GameState.money == 4242, "пауза: сейв записан по сворачиванию, возврат читает файл")
 	await _stage1_checks(main)
+	await _stage2_checks(main)
 	main.queue_free()
 	await get_tree().process_frame
 

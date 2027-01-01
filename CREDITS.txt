@@ -8,6 +8,16 @@
   Оригинальные, сгенерированы скриптом tools/generate_textures.py
   (земля, травинки, кора, дерево, листва, вспышка выстрела). CC0.
 
+Этап 2/3 (zadanie стр. 6), tools/gen_stage2_textures.py — тоже CC0:
+  - stars.png: круглые мягкие звёзды 2048x1024 (заменила крестики);
+  - grass_blades_b.png / grass_blades_c.png: 2-й и 3-й виды пучков травы;
+  - spruce_branch.png: хвоя-карточка ярусных елей;
+  - rain_drop.png: мягкая капля дождя;
+  - shingle.png: кровля гонт (дома).
+Персонажи/здания (Kenney/Quaternius CC0) — см. 3D-МОДЕЛИ ниже; текстура
+colormap домов не поставляется, поэтому материалы домов перекрашивает
+код village.gd (стены — wood.png, крыша — shingle.png).
+
 Шрифт Montserrat (assets/fonts/Montserrat-Regular.ttf, Montserrat-Bold.ttf)
   Автор: Julieta Ula и контрибуторы проекта Montserrat.
   Лицензия: SIL Open Font License 1.1 — текст в

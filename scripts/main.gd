@@ -32,6 +32,7 @@ var _shop_ui: ShopVillageUI
 var _workforce: Workforce
 var _sun: DirectionalLight3D
 var _sky_mat: ProceduralSkyMaterial
+var _cloud_sky: ShaderMaterial ## шейдерное небо (облака+луна), этап 2/3; null = ProceduralSky
 var _env: Environment
 var _fire_light: OmniLight3D
 var _day_factor: float = 1.0
@@ -489,6 +490,10 @@ func _build_environment() -> void:
 	_sky_mat = ProceduralSkyMaterial.new()
 	var sky := Sky.new()
 	sky.sky_material = _sky_mat
+	if FeatureFlags.clouds:
+		_cloud_sky = _make_cloud_sky()
+		if _cloud_sky != null:
+			sky.sky_material = _cloud_sky
 	_env.sky = sky
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	_env.ambient_light_color = Color(0.85, 0.90, 0.95)
@@ -705,6 +710,78 @@ func _build_light_shafts() -> void:
 
 ## Звёздная сфера (блок 2): вид изнутри, следует за игроком по XZ,
 ## прозрачность по ночи и дождю — в _update_sun.
+## Шейдерное небо (этап 2/3): градиент + процедурные облака (fbm) с дрейфом
+## по TIME, диск солнца, диск луны ночью. Параметры выставляет _update_sun
+## из тех же цветов, что раньше шли в ProceduralSkyMaterial. При выключенном
+## флаге clouds остаётся процедурное небо движка (fallback).
+func _make_cloud_sky() -> ShaderMaterial:
+	var sh := Shader.new()
+	sh.code = """
+shader_type sky;
+uniform vec4 top_color : source_color = vec4(0.24, 0.48, 0.72, 1.0);
+uniform vec4 horizon_color : source_color = vec4(0.72, 0.83, 0.92, 1.0);
+uniform vec4 ground_horizon_color : source_color = vec4(0.54, 0.62, 0.69, 1.0);
+uniform vec4 ground_bottom_color : source_color = vec4(0.30, 0.33, 0.22, 1.0);
+uniform vec3 sun_direction = vec3(0.0, 1.0, 0.0);
+uniform vec3 sun_color : source_color = vec3(1.0, 0.93, 0.82);
+uniform float sun_intensity = 1.0;
+uniform vec3 moon_direction = vec3(0.0, -1.0, 0.0);
+uniform float moon_intensity = 0.0;
+uniform float cloud_cover = 0.42;
+float hash21(vec2 p) {
+	p = fract(p * vec2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = hash21(i);
+	float b = hash21(i + vec2(1.0, 0.0));
+	float c = hash21(i + vec2(0.0, 1.0));
+	float d = hash21(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm(vec2 p) {
+	float v = 0.0;
+	float amp = 0.55;
+	for (int i = 0; i < 4; i++) {
+		v += amp * vnoise(p);
+		p = p * 2.03 + vec2(17.3, 9.1);
+		amp *= 0.5;
+	}
+	return v;
+}
+void fragment() {
+	vec3 dir = EYEDIR;
+	float h = clamp(dir.y, -1.0, 1.0);
+	vec3 col = mix(horizon_color.rgb, top_color.rgb, pow(clamp(h, 0.0, 1.0), 0.55));
+	float ground_mix = smoothstep(0.0, 0.3, clamp(-h, 0.0, 1.0));
+	col = mix(col, ground_bottom_color.rgb, ground_mix);
+	float sd = clamp(dot(dir, sun_direction), -1.0, 1.0);
+	float sun_amt = max(sd, 0.0);
+	col += sun_color * (pow(sun_amt, 900.0) * 4.0 + pow(sun_amt, 24.0) * 0.35 + pow(sun_amt, 4.0) * 0.12) * sun_intensity;
+	float md = clamp(dot(dir, moon_direction), -1.0, 1.0);
+	float moon_amt = max(md, 0.0);
+	col += vec3(0.82, 0.88, 1.0) * (smoothstep(0.99935, 0.99975, md) * 1.35 + pow(moon_amt, 90.0) * 0.10) * moon_intensity;
+	if (dir.y > 0.015) {
+		vec2 cuv = dir.xz / (dir.y + 0.22);
+		float c = fbm(cuv * 1.35 + vec2(TIME * 0.006, TIME * 0.0022));
+		float cover = smoothstep(1.05 - cloud_cover, 1.45 - cloud_cover, c + 0.35);
+		float fade = smoothstep(0.015, 0.14, dir.y);
+		vec3 cloud_col = mix(horizon_color.rgb * 1.02, vec3(0.98), 0.55) * (0.30 + 0.75 * sun_intensity);
+		cloud_col += sun_color * pow(sun_amt, 3.0) * 0.38 * sun_intensity;
+		col = mix(col, cloud_col, clamp(cover, 0.0, 1.0) * fade);
+	}
+	COLOR = vec4(col, 1.0);
+}
+"""
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	return m
+
+
 func _build_stars() -> void:
 	if not ResourceLoader.exists("res://assets/textures/stars.png"):
 		return
@@ -747,10 +824,13 @@ func _build_rain() -> void:
 	pm.emission_box_extents = Vector3(28.0, 1.0, 28.0)
 	_rain.process_material = pm
 	var quad := QuadMesh.new()
-	quad.size = Vector2(0.014, 0.55)
+	quad.size = Vector2(0.016, 0.36)
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.albedo_color = Color(0.75, 0.85, 0.95, 0.35)
+	mat.albedo_color = Color(0.82, 0.89, 0.97, 0.5)
+	var rain_tex := ResourceLoader.load("res://assets/textures/rain_drop.png") as Texture2D
+	if rain_tex != null:
+		mat.albedo_texture = rain_tex
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
@@ -807,6 +887,25 @@ func _update_sun(_delta: float) -> void:
 	_sky_mat.sky_horizon_color = hor
 	_sky_mat.ground_horizon_color = hor.darkened(0.25)
 	_sky_mat.ground_bottom_color = Color(0.16, 0.18, 0.12).lerp(Color(0.30, 0.33, 0.22), day_f)
+	# Шейдерное небо: те же цвета + направления солнца/луны и облачность
+	# (плотнее в дождь, реже ночью). Направление — basis.z узла света:
+	# у DirectionalLight3D свет идёт по -Z, к светилу смотрит +Z.
+	if _cloud_sky != null:
+		var to_light := _sun.transform.basis.z.normalized()
+		_cloud_sky.set_shader_parameter("top_color", top)
+		_cloud_sky.set_shader_parameter("horizon_color", hor)
+		_cloud_sky.set_shader_parameter("ground_horizon_color", hor.darkened(0.25))
+		_cloud_sky.set_shader_parameter("ground_bottom_color", Color(0.16, 0.18, 0.12).lerp(Color(0.30, 0.33, 0.22), day_f))
+		_cloud_sky.set_shader_parameter("sun_color", _sun.light_color)
+		if s >= 0.0:
+			_cloud_sky.set_shader_parameter("sun_direction", to_light)
+			_cloud_sky.set_shader_parameter("sun_intensity", day_f)
+			_cloud_sky.set_shader_parameter("moon_intensity", 0.0)
+		else:
+			_cloud_sky.set_shader_parameter("moon_direction", to_light)
+			_cloud_sky.set_shader_parameter("moon_intensity", (1.0 - day_f) * (1.0 - _rain_k))
+			_cloud_sky.set_shader_parameter("sun_intensity", 0.0)
+		_cloud_sky.set_shader_parameter("cloud_cover", lerpf(0.42, 0.88, _rain_k) * lerpf(0.55, 1.0, day_f))
 	_env.fog_light_color = hor.lerp(top, 0.35)
 	_env.ambient_light_energy = lerpf(0.32, 0.62, day_f)
 	_env.ambient_light_color = Color(0.55, 0.63, 0.78).lerp(Color(0.85, 0.90, 0.95), day_f)

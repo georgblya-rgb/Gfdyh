@@ -815,7 +815,7 @@ func _build_model_dispatch() -> void:
 	_external = false
 	match data.key:
 		"rabbit":
-			_build_placeholder_rabbit()
+			_build_rabbit()
 		"boar":
 			_build_placeholder_boar()
 		"bear":
@@ -928,9 +928,14 @@ func _add_voice_and_label(text: String, label_y: float) -> void:
 	label.position = Vector3(0, label_y, 0)
 	label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_rig.add_child(label)
+	_add_voice_only()
+
+
+## Только голос (модели без подписи-заглушки: заяц этапа 2/3).
+func _add_voice_only() -> void:
 	_voice = AudioStreamPlayer3D.new()
 	_voice.name = "Voice"
-	_voice.position = Vector3(0, 1.0, 0)
+	_voice.position = Vector3(0, 0.6, 0)
 	_voice.max_distance = 55.0
 	_voice.bus = "SfxBus"
 	_voice.volume_db = -5.0
@@ -1027,7 +1032,9 @@ func _build_quadruped(cfg: Dictionary) -> void:
 	_cyl(_tail, 0.015, float(cfg.get("tail_r", 0.06)), float(cfg.get("tail_len", 0.30)), Vector3(0, -float(cfg.get("tail_len", 0.30)) * 0.4, 0.03), tan_mat)
 
 
-func _build_placeholder_rabbit() -> void:
+func _build_rabbit() -> void:
+	## Заяц: полноценная процедурная модель (этап 2/3, zadanie: «заглушку
+	## зайца заменить») — без Label3D-подписи, как виды с .glb.
 	_build_quadruped({
 		"coat": Color(0.55, 0.50, 0.44), "coat_dark": Color(0.46, 0.42, 0.37),
 		"face": Color(0.62, 0.57, 0.50), "tan": Color(0.78, 0.74, 0.68),
@@ -1036,7 +1043,7 @@ func _build_placeholder_rabbit() -> void:
 		"ear_size": Vector3(0.07, 0.30, 0.04), "leg_r": 0.035, "leg_len": 0.34,
 		"neck_h": 0.16, "tail_len": 0.10, "tail_r": 0.05, "long_ears": true,
 	})
-	_add_voice_and_label("ЗАГЛУШКА · ЗАЯЦ", 1.15)
+	_add_voice_only()
 
 
 func _build_placeholder_boar() -> void:

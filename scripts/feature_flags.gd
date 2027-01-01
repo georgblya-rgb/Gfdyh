@@ -16,6 +16,7 @@ static var blood_burst: bool = true
 static var color_moods: bool = true
 static var animal_models: bool = true
 static var audio: bool = true
+static var clouds: bool = true ## шейдерное небо с облаками и луной (этап 2/3); false = ProceduralSkyMaterial
 ## Лесенка T1-T7: 0 = обычная игра, 5 = только меню, 6 = без деревни/зверей, 7 = +звери и деревня.
 static var rung: int = 0
 static var safe_mode: bool = false
@@ -23,7 +24,7 @@ static var safe_mode: bool = false
 const _BOOT_LOG := "user://boot.log"
 const _BOOT_MARKER := "user://boot_marker.txt"
 const _KEYS := ["pbr", "terrain_noise", "glow", "volumetric", "light_shafts",
-	"ambient_particles", "blood_burst", "color_moods", "animal_models", "audio"]
+	"ambient_particles", "blood_burst", "color_moods", "animal_models", "audio", "clouds"]
 const _STAGE_FILE := "user://boot_stage.txt"
 
 
@@ -63,18 +64,19 @@ static func apply_all() -> void:
 		blood_burst = false
 		color_moods = false
 		animal_models = false
+		clouds = false
 	# Террейн: статик TerrainMath читает этот флаг при каждой высоте.
 	TerrainMath.use_detail_noise = terrain_noise
-	boot_log("flags safe=%s pbr=%s noise=%s glow=%s vol=%s shafts=%s ambient=%s blood=%s moods=%s animals=%s prev=%s" % [
+	boot_log("flags safe=%s pbr=%s noise=%s glow=%s vol=%s shafts=%s ambient=%s blood=%s moods=%s animals=%s clouds=%s prev=%s" % [
 		safe_mode, pbr, terrain_noise, glow, volumetric, light_shafts,
-		ambient_particles, blood_burst, color_moods, animal_models, prev])
+		ambient_particles, blood_burst, color_moods, animal_models, clouds, prev])
 
 
 ## Хоть один тяжёлый флаг выключен — показываем boot_tail на старте
 ## (диагностические сборки: лог должен быть виден без проводника).
 static func any_off() -> bool:
 	return not (pbr and terrain_noise and glow and volumetric and light_shafts
-		and ambient_particles and blood_burst and color_moods and animal_models and audio)
+		and ambient_particles and blood_burst and color_moods and animal_models and audio and clouds)
 
 
 static func _set_key(k: String, v: bool) -> void:

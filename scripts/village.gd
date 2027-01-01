@@ -15,6 +15,7 @@ var _rng := RandomNumberGenerator.new()
 ## --- блок 2: фонари, патрули рабочих
 var _lantern_lights: Array = []
 var _lantern_heads: Array = []
+var _glass_mat: StandardMaterial3D
 var _agents: Array = [] ## {node, home, target, phase}
 var _time: float = 0.0
 
@@ -64,6 +65,8 @@ func _process(delta: float) -> void:
 	for m in _lantern_heads:
 		if m is StandardMaterial3D:
 			(m as StandardMaterial3D).emission_energy_multiplier = 0.25 + 2.2 * night
+	if _glass_mat != null:
+		_glass_mat.emission_energy_multiplier = 0.04 + 1.5 * night
 	_update_agents(delta)
 	if _sign_labels.is_empty():
 		_collect_labels(self)
@@ -148,6 +151,24 @@ func _collect_labels(n: Node) -> void:
 		_collect_labels(c)
 
 
+## Общее стекло окон: тёмное днём, тёплая эмиссия ночью (см. _process).
+func _glass() -> StandardMaterial3D:
+	if _glass_mat == null:
+		_glass_mat = StandardMaterial3D.new()
+		_glass_mat.albedo_color = Color(0.13, 0.18, 0.22)
+		_glass_mat.roughness = 0.28
+		_glass_mat.metallic = 0.15
+		_glass_mat.emission_enabled = true
+		_glass_mat.emission = Color(1.0, 0.72, 0.38)
+		_glass_mat.emission_energy_multiplier = 0.04
+	return _glass_mat
+
+
+func _window_box(parent: Node3D, pos: Vector3) -> void:
+	var w := _add_box(parent, Vector3(0.66, 0.92, 0.10), pos, _glass())
+	w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
 func _sign(parent: Node3D, text: String, pos: Vector3, size: float = 0.012, color := Color(0.545, 0.831, 0.314)) -> Label3D:
 	var l := Label3D.new()
 	l.text = text
@@ -200,8 +221,8 @@ func _build_shop() -> void:
 		_add_box(root, Vector3(6.4, 3.0, 5.2), Vector3(0, 1.5, 0), wood)
 		_roof(root, 6.4, 5.2, 3.0, dark)
 		_add_box(root, Vector3(1.0, 1.9, 0.12), Vector3(0, 0.95, 2.62), dark)
-		_add_box(root, Vector3(1.3, 1.1, 0.12), Vector3(-1.9, 1.7, 2.62), _std(Color(0.98, 0.90, 0.65), 0.4))
-		_add_box(root, Vector3(1.3, 1.1, 0.12), Vector3(1.9, 1.7, 2.62), _std(Color(0.98, 0.90, 0.65), 0.4))
+		_add_box(root, Vector3(1.3, 1.1, 0.12), Vector3(-1.9, 1.7, 2.62), _glass())
+		_add_box(root, Vector3(1.3, 1.1, 0.12), Vector3(1.9, 1.7, 2.62), _glass())
 	_sign(root, "МАГАЗИН", Vector3(0, 5.4, 0))
 	_collision(root, Vector3.ZERO, 3.4, 3.4)
 
@@ -277,19 +298,135 @@ func _try_house_model(root: Node3D, key_name: String, target_max: float) -> bool
 		root.remove_child(node3d)
 		node3d.queue_free()
 		return false
+	_repaint_house(node3d)
+	_add_model_windows(root, node3d)
 	# Дверная сторона модели смотрит в +Z: участок повёрнут к центру деревни.
 	return true
+
+
+## Дома-модели Kenney идут одним мешем с colormap-текстурой, которой нет в
+## репозитории, — без неё дома белые. Если у всех поверхностей материала нет
+## текстуры и цвет ~белый, пересобираем меш с делением треугольников на
+## стены (wood) и крышу (shingle) по высоте. Текстурированные модели не трогаем.
+func _repaint_house(node3d: Node3D) -> void:
+	var mis: Array[MeshInstance3D] = []
+	_collect_mis(node3d, mis)
+	for mi in mis:
+		if mi.mesh == null or not (mi.mesh is ArrayMesh):
+			continue
+		var blank := true
+		for si in mi.mesh.get_surface_count():
+			if not _is_blank_mat(mi.mesh.surface_get_material(si)):
+				blank = false
+		if mi.material_override != null and not _is_blank_mat(mi.material_override):
+			blank = false
+		if not blank:
+			continue
+		var painted := _split_house_mesh(mi.mesh as ArrayMesh)
+		if painted != null:
+			mi.mesh = painted
+
+
+func _collect_mis(n: Node, out: Array[MeshInstance3D]) -> void:
+	if n is MeshInstance3D:
+		out.append(n as MeshInstance3D)
+	for c in n.get_children():
+		_collect_mis(c, out)
+
+
+func _is_blank_mat(m: Material) -> bool:
+	if m == null:
+		return true
+	if m is StandardMaterial3D:
+		var sm := m as StandardMaterial3D
+		if sm.albedo_texture != null:
+			return false
+		var c := sm.albedo_color
+		return c.r > 0.93 and c.g > 0.93 and c.b > 0.93
+	return false
+
+
+func _split_house_mesh(am: ArrayMesh) -> ArrayMesh:
+	var arrays: Array = am.surface_get_arrays(0)
+	if arrays.is_empty():
+		return null
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+	var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+	var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+	var idxs: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	if verts.is_empty() or normals.is_empty() or uvs.is_empty():
+		return null
+	var mn := verts[0]
+	var mx := verts[0]
+	for v in verts:
+		mn = mn.min(v)
+		mx = mx.max(v)
+	var roof_y := mn.y + (mx.y - mn.y) * 0.58
+	var buckets := [
+		{"v": PackedVector3Array(), "n": PackedVector3Array(), "uv": PackedVector2Array(), "c": PackedColorArray()},
+		{"v": PackedVector3Array(), "n": PackedVector3Array(), "uv": PackedVector2Array(), "c": PackedColorArray()},
+	]
+	var tri_n := (verts.size() / 3) if idxs.is_empty() else (idxs.size() / 3)
+	for t in tri_n:
+		var ids: Array[int] = []
+		if idxs.is_empty():
+			ids = [t * 3, t * 3 + 1, t * 3 + 2]
+		else:
+			ids = [idxs[t * 3], idxs[t * 3 + 1], idxs[t * 3 + 2]]
+		var cy := (verts[ids[0]].y + verts[ids[1]].y + verts[ids[2]].y) / 3.0
+		var b: Dictionary = buckets[1] if cy > roof_y else buckets[0]
+		for id in ids:
+			(b["v"] as PackedVector3Array).append(verts[id])
+			(b["n"] as PackedVector3Array).append(normals[id])
+			(b["uv"] as PackedVector2Array).append(uvs[id])
+			if not colors.is_empty():
+				(b["c"] as PackedColorArray).append(colors[id])
+	var out := ArrayMesh.new()
+	var mats := [
+		_std(Color(0.95, 0.90, 0.85), 0.9, _tex("res://assets/textures/wood.png")),
+		_std(Color(0.96, 0.93, 0.90), 0.9, _tex("res://assets/textures/shingle.png")),
+	]
+	for bi in 2:
+		var b: Dictionary = buckets[bi]
+		if (b["v"] as PackedVector3Array).is_empty():
+			continue
+		var arr: Array = []
+		arr.resize(Mesh.ARRAY_MAX)
+		arr[Mesh.ARRAY_VERTEX] = b["v"]
+		arr[Mesh.ARRAY_NORMAL] = b["n"]
+		arr[Mesh.ARRAY_TEX_UV] = b["uv"]
+		if not (b["c"] as PackedColorArray).is_empty():
+			arr[Mesh.ARRAY_COLOR] = b["c"]
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		out.surface_set_material(out.get_surface_count() - 1, mats[bi])
+	return out
+
+
+## Окна на фасаде (+Z) модели дома — по фактическому AABB после fit.
+func _add_model_windows(parent: Node3D, node3d: Node3D) -> void:
+	var aabb := ModelFitter.combined_aabb(node3d)
+	if aabb.size.x <= 0.1 or aabb.size.y <= 0.1:
+		return
+	var cx := aabb.position.x + aabb.size.x * 0.5
+	var wy := aabb.position.y + aabb.size.y * 0.40
+	var wz := aabb.end.z + 0.03
+	var wx := aabb.size.x * 0.27
+	_window_box(parent, Vector3(cx - wx, wy, wz))
+	_window_box(parent, Vector3(cx + wx, wy, wz))
 
 
 func _build_procedural_house(root: Node3D, lvl: int) -> void:
 	var walls: Array[Color] = [Color(0.54, 0.35, 0.22), Color(0.67, 0.50, 0.34), Color(0.78, 0.65, 0.50)]
 	var s := 3.4 + float(lvl - 1) * 0.8
 	var h := 2.2 + float(lvl - 1) * 0.5
-	var wall_mat := _std(walls[clampi(lvl - 1, 0, 2)], 0.9)
-	var roof_mat := _std(Color(0.36, 0.26, 0.18), 0.85)
+	var wall_mat := _std(walls[clampi(lvl - 1, 0, 2)], 0.9, _tex("res://assets/textures/wood.png"))
+	var roof_mat := _std(Color(0.96, 0.93, 0.90), 0.9, _tex("res://assets/textures/shingle.png"))
 	_add_box(root, Vector3(s, h, s), Vector3(0, h * 0.5, 0), wall_mat)
 	_roof(root, s, s, h, roof_mat)
 	_add_box(root, Vector3(0.8, 1.3, 0.1), Vector3(0, 0.65, s * 0.5 + 0.03), _std(Color(0.30, 0.22, 0.14), 0.9))
+	_window_box(root, Vector3(-s * 0.28, h * 0.58, s * 0.5 + 0.04))
+	_window_box(root, Vector3(s * 0.28, h * 0.58, s * 0.5 + 0.04))
 	if lvl >= 2:
 		_add_box(root, Vector3(0.5, 1.1, 0.5), Vector3(s * 0.28, h + 1.2, 0), _std(Color(0.55, 0.52, 0.50), 0.95))
 

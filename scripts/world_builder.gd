@@ -156,6 +156,9 @@ func _build_terrain() -> void:
 			normals[idx] = nrm.normalized()
 			uvs[idx] = Vector2(x / 8.0, z / 8.0)
 			colors[idx] = _ground_color(x, z, h)
+			var slope := 1.0 - normals[idx].y
+			if slope > 0.12:
+				colors[idx] = colors[idx].lerp(Color(0.62, 0.62, 0.60), clampf((slope - 0.12) * 2.4, 0.0, 0.65))
 
 	var indices := PackedInt32Array()
 	indices.resize(GROUND_RES * GROUND_RES * 6)
@@ -347,6 +350,24 @@ func _build_trees() -> void:
 	birch_crown2.rings = 6
 	var birch_mat := _std_mat(Color(0.97, 0.95, 0.90), 1.0, _tex("res://assets/textures/bark.png"))
 	var birch_leaf := _std_mat(Color(0.78, 0.95, 0.62), 1.0, _tex("res://assets/textures/foliage.png"))
+	# Ель-карточки (этап 2/3): ярусы крестов с alpha-текстурой ветвей.
+	var cone3 := CylinderMesh.new()
+	cone3.top_radius = 0.01
+	cone3.bottom_radius = 0.55
+	cone3.height = 2.0
+	cone3.radial_segments = 7
+	cone3.rings = 1
+	var birch_crown3 := SphereMesh.new()
+	birch_crown3.radius = 0.8
+	birch_crown3.height = 1.6
+	birch_crown3.radial_segments = 8
+	birch_crown3.rings = 6
+	var spruce_mat := StandardMaterial3D.new()
+	spruce_mat.albedo_texture = _tex("res://assets/textures/spruce_branch.png")
+	spruce_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	spruce_mat.alpha_scissor_threshold = 0.35
+	spruce_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	spruce_mat.roughness = 1.0
 
 	# Группируем в ДАННЫЕ чанков (узлы создаёт менеджер загрузки, этап 2).
 	_tree_part_sets = part_sets
@@ -354,7 +375,10 @@ func _build_trees() -> void:
 		"trunk_mesh": trunk_mesh, "trunk_mat": trunk_mat,
 		"cone1": cone1, "cone2": cone2, "foliage_mat": foliage_mat,
 		"birch_trunk": birch_trunk, "birch_crown1": birch_crown1, "birch_crown2": birch_crown2,
+		"birch_crown3": birch_crown3,
 		"birch_mat": birch_mat, "birch_leaf": birch_leaf,
+		"cone3": cone3,
+		"spruce_mat": spruce_mat, "spruce_card1": _card_mesh(3.4, 1.35), "spruce_card2": _card_mesh(2.6, 1.25), "spruce_card3": _card_mesh(1.8, 1.15),
 	}
 	for p in placed:
 		var key := _chunk_key(p.x, p.z)
@@ -364,7 +388,12 @@ func _build_trees() -> void:
 		var type_key := "fb"
 		var s := _rng.randf_range(0.8, 1.35)
 		var h := 6.5 * s
-		if use_glb:
+		var roll0 := _rng.randf()
+		if roll0 < 0.15:
+			type_key = "spruce" ## ель-карточки: третий процедурный вид рядом с glb-соснами
+			s = _rng.randf_range(0.85, 1.3)
+			h = 6.5 * s
+		elif use_glb:
 			var roll := _rng.randf()
 			if roll < 0.18:
 				type_key = "birch" ## 4-й вид: берёза рядом с соснами
@@ -421,6 +450,11 @@ func set_focus(pos: Vector3, view_dir: Vector3, aiming: bool) -> void:
 ## Профили качества двигают дистанции LOD/видимости загруженных чанков.
 func set_quality_ranges(quality: String) -> void:
 	_quality = quality
+	for gkind in ["grass", "grass_b", "grass_c"]:
+		var gdef: Dictionary = _scatter_defs.get(gkind, {})
+		var gm := gdef.get("mat") as Material
+		if gm is ShaderMaterial:
+			(gm as ShaderMaterial).set_shader_parameter("fade_end", float(GRASS_R.get(_quality, 55.0)))
 	for root_v in _loaded.values():
 		var root := root_v as Node3D
 		for child in root.get_children():
@@ -430,7 +464,7 @@ func set_quality_ranges(quality: String) -> void:
 
 func _vis_end_for(kind: String) -> float:
 	match kind:
-		"grass":
+		"grass", "grass_b", "grass_c":
 			return float(GRASS_R.get(_quality, 55.0))
 		"tree_full":
 			return float(TREE_FULL_R.get(_quality, 95.0))
@@ -449,7 +483,7 @@ func _apply_vis_range(mmi: MultiMeshInstance3D) -> void:
 		mmi.visibility_range_begin = float(TREE_FULL_R.get(_quality, 95.0)) * 0.85
 		mmi.visibility_range_end = _vis_end_for(kind)
 		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
-	elif kind == "tree_full" or kind == "grass":
+	elif kind == "tree_full" or kind.begins_with("grass"):
 		mmi.visibility_range_begin = 0.0
 		mmi.visibility_range_end = _vis_end_for(kind)
 		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
@@ -638,12 +672,14 @@ func _prep_tree_part(out: Dictionary, items: Array, type_key: String, kind: Stri
 				{"mesh": _fb["birch_trunk"], "mat": _fb["birch_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 1.7, 0))},
 				{"mesh": _fb["birch_crown1"], "mat": _fb["birch_leaf"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 3.9, 0))},
 				{"mesh": _fb["birch_crown2"], "mat": _fb["birch_leaf"], "tf": Transform3D(Basis.IDENTITY, Vector3(0.3, 5.0, 0.2))},
+				{"mesh": _fb["birch_crown3"], "mat": _fb["birch_leaf"], "tf": Transform3D(Basis.IDENTITY, Vector3(-0.35, 4.55, -0.2))},
 			]
 		else:
 			parts = [
 				{"mesh": _fb["trunk_mesh"], "mat": _fb["trunk_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 1.4, 0))},
 				{"mesh": _fb["cone1"], "mat": _fb["foliage_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 3.6, 0))},
 				{"mesh": _fb["cone2"], "mat": _fb["foliage_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 5.2, 0))},
+				{"mesh": _fb["cone3"], "mat": _fb["foliage_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 6.15, 0))},
 			]
 	else:
 		if type_key == "fb":
@@ -657,6 +693,14 @@ func _prep_tree_part(out: Dictionary, items: Array, type_key: String, kind: Stri
 				{"mesh": _fb["birch_trunk"], "mat": _fb["birch_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 1.7, 0))},
 				{"mesh": _fb["birch_crown1"], "mat": _fb["birch_leaf"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 3.9, 0))},
 				{"mesh": _fb["birch_crown2"], "mat": _fb["birch_leaf"], "tf": Transform3D(Basis.IDENTITY, Vector3(0.3, 5.0, 0.2))},
+				{"mesh": _fb["birch_crown3"], "mat": _fb["birch_leaf"], "tf": Transform3D(Basis.IDENTITY, Vector3(-0.35, 4.55, -0.2))},
+			]
+		elif type_key == "spruce":
+			parts = [
+				{"mesh": _fb["trunk_mesh"], "mat": _fb["trunk_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 1.4, 0))},
+				{"mesh": _fb["spruce_card1"], "mat": _fb["spruce_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 2.7, 0))},
+				{"mesh": _fb["spruce_card2"], "mat": _fb["spruce_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 4.1, 0))},
+				{"mesh": _fb["spruce_card3"], "mat": _fb["spruce_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 5.3, 0))},
 			]
 		else:
 			var ps: Dictionary = _tree_part_sets[int(type_key)]
@@ -704,7 +748,7 @@ func _create_chunk(key: String, prep: Dictionary) -> void:
 		mmi.material_override = mat
 		mmi.set_meta("kind", String(spec["kind"]))
 		mmi.custom_aabb = AABB(Vector3(-CHUNK * 0.85, -2.0, -CHUNK * 0.85), Vector3(CHUNK * 1.7, 16.0, CHUNK * 1.7))
-		if String(spec["kind"]) == "grass":
+		if String(spec["kind"]).begins_with("grass"):
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_apply_vis_range(mmi)
 		root.add_child(mmi)
@@ -736,6 +780,74 @@ func _create_chunk(key: String, prep: Dictionary) -> void:
 
 # ------------------------------------------------------------------ трава
 
+## Плоский крест (2 плоскости) заданных размеров для карточек хвои/листвы.
+func _card_mesh(w: float, h: float) -> ArrayMesh:
+	var hw := w * 0.5
+	var verts := PackedVector3Array([
+		Vector3(-hw, 0, 0), Vector3(hw, 0, 0), Vector3(hw, h, 0), Vector3(-hw, h, 0),
+		Vector3(0, 0, -hw), Vector3(0, 0, hw), Vector3(0, h, hw), Vector3(0, h, -hw),
+	])
+	var normals := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	for i in 8:
+		normals.append(Vector3.UP)
+	var quad_uv := [Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 0)]
+	for i in 8:
+		uvs.append(quad_uv[i % 4])
+	var indices := PackedInt32Array([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7])
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+
+## Материал пучка травы: ветер в вершинном шейдере, затемнение у корня и
+## плавное растворение к дальней границе видимости (fade_end — качество).
+func _grass_material(tex_path: String) -> Material:
+	var tex := _tex(tex_path)
+	if tex == null:
+		var std := StandardMaterial3D.new()
+		std.albedo_color = Color(0.45, 0.6, 0.3)
+		std.roughness = 1.0
+		std.cull_mode = BaseMaterial3D.CULL_DISABLED
+		return std
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode cull_disabled, depth_draw_opaque, diffuse_lambert, specular_disabled;
+uniform sampler2D tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform float fade_end = 55.0;
+varying float v_dist;
+void vertex() {
+	vec2 ip = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xz;
+	float bend = VERTEX.y * VERTEX.y;
+	float ph = ip.x * 0.35 + ip.y * 0.27;
+	VERTEX.x += (sin(TIME * 1.6 + ph) + 0.5 * sin(TIME * 3.1 + ph * 1.7)) * 0.18 * bend;
+	VERTEX.z += cos(TIME * 1.3 + ph * 1.31) * 0.12 * bend;
+	vec4 wp = MODEL_MATRIX * vec4(VERTEX, 1.0);
+	v_dist = length(wp.xyz - CAMERA_POSITION_WORLD);
+}
+void fragment() {
+	vec4 c = texture(tex, UV);
+	float fade = smoothstep(fade_end * 0.68, fade_end, v_dist);
+	if (c.a < 0.45 + fade * 0.55) {
+		discard;
+	}
+	ALBEDO = c.rgb * mix(1.06, 0.60, UV.y);
+	ROUGHNESS = 1.0;
+}
+"""
+	var sm := ShaderMaterial.new()
+	sm.shader = sh
+	sm.set_shader_parameter("tex", tex)
+	return sm
+
+
 func _make_cross_mesh() -> ArrayMesh:
 	var w := 0.5
 	var h := 0.55
@@ -763,46 +875,13 @@ func _make_cross_mesh() -> ArrayMesh:
 
 
 func _build_grass() -> void:
-	var tex := _tex("res://assets/textures/grass_blades.png")
-	var mat: Material = null
-	if tex != null:
-		# Трава качается ветром (блок 2): фаза — от позиции экземпляра MultiMesh,
-		# alpha-тест discard'ом (без сортировки; края сглаживает MSAA).
-		var sh := Shader.new()
-		sh.code = """
-shader_type spatial;
-render_mode cull_disabled, depth_draw_opaque, diffuse_lambert, specular_disabled;
-uniform sampler2D tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
-void vertex() {
-	vec2 ip = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xz;
-	float bend = VERTEX.y * VERTEX.y;
-	float ph = ip.x * 0.35 + ip.y * 0.27;
-	VERTEX.x += (sin(TIME * 1.6 + ph) + 0.5 * sin(TIME * 3.1 + ph * 1.7)) * 0.18 * bend;
-	VERTEX.z += cos(TIME * 1.3 + ph * 1.31) * 0.12 * bend;
-}
-void fragment() {
-	vec4 c = texture(tex, UV);
-	if (c.a < 0.45) {
-		discard;
-	}
-	ALBEDO = c.rgb;
-	ROUGHNESS = 1.0;
-}
-"""
-		var sm := ShaderMaterial.new()
-		sm.shader = sh
-		sm.set_shader_parameter("tex", tex)
-		mat = sm
-	else:
-		var std := StandardMaterial3D.new()
-		std.albedo_color = Color(1, 1, 1)
-		std.roughness = 1.0
-		std.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-		std.alpha_scissor_threshold = 0.45
-		std.cull_mode = BaseMaterial3D.CULL_DISABLED
-		mat = std
+	## Три вида пучков (этап 2/3): основной + широколистный с цветками +
+	## низкий густой. Все — кресты с alpha-текстурами, ветер и затенение
+	## у корня в шейдере (_grass_material), растворение вдали по fade_end.
 	var mesh := _make_cross_mesh()
-	_scatter_defs["grass"] = {"mesh": mesh, "mat": mat}
+	_scatter_defs["grass"] = {"mesh": mesh, "mat": _grass_material("res://assets/textures/grass_blades.png")}
+	_scatter_defs["grass_b"] = {"mesh": mesh, "mat": _grass_material("res://assets/textures/grass_blades_b.png")}
+	_scatter_defs["grass_c"] = {"mesh": mesh, "mat": _grass_material("res://assets/textures/grass_blades_c.png")}
 
 	# Плотность пучков на м² зависит от чанка: у лагеря/деревни густо, вдали редко.
 	var x0 := REF_MIN.x
@@ -822,10 +901,11 @@ void fragment() {
 					density *= 0.65
 				3:
 					density *= 0.45
-			var transforms: Array[Transform3D] = []
+			var by_kind: Dictionary = {"grass": [], "grass_b": [], "grass_c": []}
+			var placed := 0
 			var target := int((x1 - x0) * (z1 - z0) * density)
 			var guard := 0
-			while transforms.size() < target and guard < target * 4:
+			while placed < target and guard < target * 4:
 				guard += 1
 				var x := _rng.randf_range(x0, x1)
 				var z := _rng.randf_range(z0, z1)
@@ -838,20 +918,30 @@ void fragment() {
 					continue
 				if pd < 2.2 and _rng.randf() < 0.6:
 					continue
-				var s := _rng.randf_range(0.7, 1.25)
-				var sy := _rng.randf_range(0.8, 1.35)
+				# Пятна голой земли крупным шумом: трава растёт кластерами.
+				var patch := sin(x * 0.045 + 1.3) * sin(z * 0.052 - 0.7) + 0.5 * sin(x * 0.11 - 0.4) * sin(z * 0.09 + 2.0)
+				if patch > 0.85 and _rng.randf() < 0.8:
+					continue
+				var s := _rng.randf_range(0.62, 1.05)
+				var sy := _rng.randf_range(0.72, 1.12)
 				var basis := Basis(Vector3.UP, _rng.randf_range(0.0, TAU)).scaled(Vector3(s, s * sy, s))
 				var pos := TerrainMath.ground_pos(x, z, -0.03)
-				transforms.append(Transform3D(basis, pos))
-			if not transforms.is_empty():
-				# Узлы создаёт менеджер чанков из этих данных (этап 2).
-				var gkey := _chunk_key((x0 + x1) * 0.5, (z0 + z1) * 0.5)
+				var roll := _rng.randf()
+				var kind := "grass" if roll < 0.5 else ("grass_b" if roll < 0.8 else "grass_c")
+				(by_kind[kind] as Array).append(Transform3D(basis, pos))
+				placed += 1
+			# Узлы создаёт менеджер чанков из этих данных (этап 2).
+			var gkey := _chunk_key((x0 + x1) * 0.5, (z0 + z1) * 0.5)
+			for kind in by_kind.keys():
+				var arr: Array = by_kind[kind]
+				if arr.is_empty():
+					continue
 				if not _chunk_tf.has(gkey):
 					_chunk_tf[gkey] = {}
-				if not _chunk_tf[gkey].has("grass"):
-					_chunk_tf[gkey]["grass"] = []
-				for t in transforms:
-					_chunk_tf[gkey]["grass"].append(t)
+				if not _chunk_tf[gkey].has(kind):
+					_chunk_tf[gkey][kind] = []
+				for t in arr:
+					_chunk_tf[gkey][kind].append(t)
 			z0 += CHUNK
 		x0 += CHUNK
 
