@@ -64,6 +64,13 @@ var _dmg_cooldown: float = 0.0
 var _force_touch: bool = false
 var _time_override: float = -1.0
 var _screenshot_path: String = ""
+## --- этап 2 блок 0: пролёт-замер (стресс-сцена)
+var _fly_seconds: float = 0.0
+var _fly_t: float = 0.0
+var _frame_ms: Array[float] = []
+var _perf_t: float = 0.0
+var _fly_path: Array[Vector2] = []
+var _world_builder: WorldBuilder
 var _screenshot_preset: String = ""
 var _animal_cache: Dictionary = {}
 var _offline_report: String = ""
@@ -75,6 +82,7 @@ func _ready() -> void:
 	_build_environment()
 
 	var wb := WorldBuilder.new()
+	_world_builder = wb
 	wb.name = "WorldBuilder"
 	add_child(wb)
 	var built: Dictionary = wb.build()
@@ -191,6 +199,8 @@ func _ready() -> void:
 	_workforce.reset_runtime()
 	_update_sun(0.0)
 
+	if _hud != null:
+		_hud.set_perf_visible(GameState.perf_overlay_on)
 	if _screenshot_path == "":
 		_run_offline_if_needed()
 		_state = UiState.START
@@ -198,6 +208,8 @@ func _ready() -> void:
 		_set_animals_hold(true)
 		_hud.show_start()
 		Sfx.set_music(true)
+	elif _fly_seconds > 0.0:
+		_start_flythrough()
 	else:
 		_start_screenshot_mode()
 
@@ -218,6 +230,8 @@ func _parse_args() -> void:
 			_screenshot_preset = a.trim_prefix("--cam=")
 		elif a.begins_with("--time="):
 			_time_override = clampf(float(a.trim_prefix("--time=")), 0.0, 1.0)
+		elif a.begins_with("--fly="):
+			_fly_seconds = clampf(float(a.trim_prefix("--fly=")), 3.0, 120.0)
 		elif a == "--touch-ui":
 			_force_touch = true
 
@@ -258,6 +272,7 @@ func _setup_input() -> void:
 	_add_key("reload", KEY_R)
 	_add_key("bigmap", KEY_N)
 	_add_key("headlights", KEY_L)
+	_add_key("perf_overlay", KEY_F6)
 
 
 func _input(event: InputEvent) -> void:
@@ -305,6 +320,11 @@ func _input(event: InputEvent) -> void:
 		_weapon.toggle_flashlight()
 	elif event.is_action_pressed("reload"):
 		_weapon.start_reload()
+	elif event.is_action_pressed("perf_overlay"):
+		GameState.perf_overlay_on = not GameState.perf_overlay_on
+		GameState.save()
+		if _hud != null:
+			_hud.set_perf_visible(GameState.perf_overlay_on)
 	elif event.is_action_pressed("bigmap"):
 		if _hud.has_method("toggle_bigmap"):
 			_hud.call("toggle_bigmap")
@@ -494,6 +514,8 @@ func _update_sun(_delta: float) -> void:
 # ------------------------------------------------------------------ логика
 
 func _process(delta: float) -> void:
+	if _fly_seconds > 0.0 and _fly_t >= 0.0:
+		_update_flythrough(delta)
 	_time += delta
 	_dmg_cooldown = maxf(0.0, _dmg_cooldown - delta)
 
@@ -598,7 +620,49 @@ func _update_minimap() -> void:
 	_hud.set_minimap(_player.global_position, points, _screenshot_path == "")
 
 
+## Снимок метрик кадра для оверлея/пролёта (этап 2).
+func _perf_stats() -> Dictionary:
+	var n := _frame_ms.size()
+	if n == 0:
+		return {}
+	var sorted_ms := _frame_ms.duplicate()
+	sorted_ms.sort()
+	var sum := 0.0
+	for v in _frame_ms:
+		sum += v
+	var worst := sorted_ms[n - 1]
+	var p95: float = sorted_ms[mini(n - 1, int(0.95 * float(n)))]
+	var chunks_loaded := 0
+	var chunks_total := 0
+	if _world_builder != null and _world_builder.has_method("chunk_counts"):
+		var cc: Dictionary = _world_builder.call("chunk_counts")
+		chunks_loaded = int(cc.get("loaded", 0))
+		chunks_total = int(cc.get("total", 0))
+	return {
+		"fps": _fps_value,
+		"frame_ms": sum / float(n),
+		"worst_ms": worst,
+		"p95_ms": p95,
+		"draw_calls": int(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_DRAW_CALLS_IN_FRAME)),
+		"triangles": int(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)),
+		"tex_mem_mb": float(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED)) / 1048576.0,
+		"mem_mb": float(OS.get_static_memory_usage()) / 1048576.0,
+		"chunks_loaded": chunks_loaded,
+		"chunks_total": chunks_total,
+		"animals": _animals.size(),
+		"quality": _quality_level,
+	}
+
+
 func _tick_fps(delta: float) -> void:
+	_frame_ms.append(delta * 1000.0)
+	if _frame_ms.size() > 240:
+		_frame_ms.pop_front()
+	_perf_t -= delta
+	if _perf_t <= 0.0:
+		_perf_t = 0.25
+		if _hud != null and GameState.perf_overlay_on:
+			_hud.set_perf_stats(_perf_stats())
 	_fps_frames += 1
 	_fps_time += delta
 	if _fps_time >= 1.0:
@@ -1143,6 +1207,67 @@ func _toggle_car() -> void:
 
 
 # --------------------------------------------------------------- скриншоты
+
+## Стресс-пролёт (этап 2 блок 0): камера летит по точкам карты, метрики
+## пишутся в user://perf_report.txt и в stdout строками PERF|. Цифры из
+## headless-CI — НЕ FPS телефона (нет GPU-рендера), честно так и помечено.
+func _start_flythrough() -> void:
+	_state = UiState.PLAYING
+	_player.frozen = true
+	_hud.hide_menus()
+	_set_animals_hold(true)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_fly_path = [Vector2(0, 30), Vector2(0, -55), Vector2(-120, -120), Vector2(120, 120), Vector2(75, 55), Vector2(0, 30)]
+	_fly_t = 0.0
+	_frame_ms.clear()
+
+
+func _update_flythrough(delta: float) -> void:
+	_fly_t += delta
+	# Длина контура и скорость, чтобы уложиться в _fly_seconds.
+	var total := 0.0
+	for i in _fly_path.size():
+		var a := _fly_path[i]
+		var b := _fly_path[(i + 1) % _fly_path.size()]
+		total += a.distance_to(b)
+	var dist := _fly_t / _fly_seconds * total
+	var pos := _fly_path[0]
+	var ahead := _fly_path[1]
+	var acc := 0.0
+	for i in _fly_path.size():
+		var a := _fly_path[i]
+		var b := _fly_path[(i + 1) % _fly_path.size()]
+		var seg := a.distance_to(b)
+		if acc + seg >= dist:
+			var f := clampf((dist - acc) / maxf(seg, 0.001), 0.0, 1.0)
+			pos = a.lerp(b, f)
+			ahead = b
+			break
+		acc += seg
+	var ground := TerrainMath.height_at(pos.x, pos.y)
+	_player.global_position = Vector3(pos.x, ground + 5.0, pos.y)
+	var d := Vector2(ahead.x - pos.x, ahead.y - pos.y)
+	if d.length() > 0.01:
+		_player.set("yaw", atan2(-d.x, -d.y))
+	_player.set("pitch", -0.22)
+	_player.call("look", Vector2.ZERO)
+	if _fly_t >= _fly_seconds:
+		_finish_flythrough()
+
+
+func _finish_flythrough() -> void:
+	var st := _perf_stats()
+	var txt := "PERF flythrough %.0fs quality=%s fps=%d frame_ms=%.2f worst_ms=%.2f p95_ms=%.2f draw_calls=%d triangles=%d tex_mb=%.1f mem_mb=%.1f chunks=%d/%d animals=%d (headless CI: НЕ FPS телефона)" % [
+		_fly_seconds, String(st.get("quality", "?")), int(st.get("fps", 0)), float(st.get("frame_ms", 0.0)),
+		float(st.get("worst_ms", 0.0)), float(st.get("p95_ms", 0.0)), int(st.get("draw_calls", 0)), int(st.get("triangles", 0)),
+		float(st.get("tex_mem_mb", 0.0)), float(st.get("mem_mb", 0.0)), int(st.get("chunks_loaded", 0)), int(st.get("chunks_total", 0)), int(st.get("animals", 0))]
+	print(txt)
+	var f := FileAccess.open("user://perf_report.txt", FileAccess.WRITE)
+	if f != null:
+		f.store_line(txt)
+		f.close()
+	get_tree().quit(0)
+
 
 func _start_screenshot_mode() -> void:
 	_state = UiState.PLAYING

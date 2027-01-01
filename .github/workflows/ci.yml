@@ -41,11 +41,18 @@ jobs:
           set -o pipefail
           timeout -k 10s 420 "$GODOT" --headless --path . --quit-after 30000 res://tests/test_runner.tscn -- --bot 2>&1 | tee bot.log
 
+      - name: Flythrough metrics (headless — НЕ FPS телефона)
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          timeout -k 10s 240 "$GODOT" --headless --path . --quit-after 400000 res://scenes/main.tscn -- --fly=15 2>&1 | tee fly.log
+          grep "^PERF" fly.log || true
+
       - name: Fail on script errors in logs
         if: always()
         run: |
           fail=0
-          for f in tests.log bot.log import.log; do
+          for f in tests.log bot.log import.log fly.log; do
             [ -f "$f" ] || continue
             echo "== $f"
             grep -E "^  FAIL|ИТОГО|WATCHDOG" "$f" | head -n 30 | while IFS= read -r line; do
@@ -71,6 +78,8 @@ jobs:
             echo "## tests.log — tail"
             tail -n 150 tests.log 2>/dev/null || echo "(нет файла)"
             echo
+            echo "## fly.log — PERF"
+            grep "^PERF" fly.log 2>/dev/null || echo "(нет PERF-строки)"
             echo "## bot.log — tail"
             tail -n 100 bot.log 2>/dev/null || echo "(нет файла)"
             echo

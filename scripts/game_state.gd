@@ -117,6 +117,7 @@ var quality_mode: String = "auto" ## auto | low | medium | high
 var sound_enabled: bool = true
 ## --- блок 5: настройки под себя (хранятся в settings сейва)
 var mouse_sens: float = 1.0 ## множитель чувствительности обзора 0.4..2.0
+var perf_overlay_on: bool = false ## оверлей производительности (блок 0 этапа 2)
 var vol_master: float = 1.0 ## громкости шин 0..1 линейно
 var vol_sfx: float = 0.9
 var vol_music: float = 0.5
@@ -154,6 +155,7 @@ func _reset_defaults() -> void:
 	quality_mode = "auto"
 	sound_enabled = true
 	mouse_sens = 1.0
+	perf_overlay_on = false
 	vol_master = 1.0
 	vol_sfx = 0.9
 	vol_music = 0.5
@@ -247,6 +249,7 @@ func load_save() -> void:
 		vol_sfx = _settings_float(raw_settings.get("vol_sfx", 0.9), 0.9, 0.0, 1.0)
 		vol_music = _settings_float(raw_settings.get("vol_music", 0.5), 0.5, 0.0, 1.0)
 		touch_btn_scale = _settings_float(raw_settings.get("touch_btn_scale", 1.0), 1.0, 0.8, 1.35)
+		perf_overlay_on = raw_settings.get("perf_overlay", false) == true
 	# Блок 4 (миграция v1->v2): отсутствующие поля остаются дефолтными.
 	hunter_level = maxi(1, _to_nonneg(d.get("hunter_level", 1), 1))
 	hunter_xp = _to_nonneg(d.get("hunter_xp", 0), 0)
@@ -317,6 +320,7 @@ func save() -> void:
 			"quality_mode": quality_mode,
 			"sound_enabled": sound_enabled,
 			"mouse_sens": mouse_sens,
+			"perf_overlay": perf_overlay_on,
 			"vol_master": vol_master,
 			"vol_sfx": vol_sfx,
 			"vol_music": vol_music,

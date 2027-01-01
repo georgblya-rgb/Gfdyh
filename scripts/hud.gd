@@ -80,6 +80,12 @@ var _bigmap_root: Control
 var _bigmap_open: bool = false
 var _last_points: Array = []
 var _last_player_pos := Vector3.ZERO
+## --- этап 2 блок 0: оверлей производительности
+var _perf_panel: PanelContainer
+var _perf_label: Label
+var _perf_on: bool = false
+var _perf_snapshot: Dictionary = {}
+var _perf_buttons: Array[Button] = []
 
 
 class Joystick:
@@ -165,6 +171,7 @@ func _ready() -> void:
 	_build_touch_ui()
 	_build_menus()
 	_build_bigmap()
+	_build_perf_panel()
 	apply_touch_button_scale(GameState.touch_btn_scale)
 	_apply_safe_area()
 	get_viewport().size_changed.connect(_apply_safe_area)
@@ -355,6 +362,65 @@ func set_sound_label(text: String) -> void:
 func set_quality_label(text: String) -> void:
 	for b in _quality_buttons:
 		b.text = text
+
+
+## Панель оверлея (этап 2): FPS, кадр, draw calls, треугольники, память, чанки.
+func _build_perf_panel() -> void:
+	_perf_panel = _pill()
+	_perf_panel.name = "PerfPanel"
+	_perf_panel.anchor_left = 1.0
+	_perf_panel.anchor_right = 1.0
+	_perf_panel.offset_left = -322
+	_perf_panel.offset_right = -12
+	_perf_panel.offset_top = 168
+	_perf_panel.offset_bottom = 168
+	_perf_label = _label("…", 13, COL_TEXT)
+	_perf_label.add_theme_constant_override("line_spacing", 2)
+	_perf_panel.add_child(_perf_label)
+	_perf_panel.visible = false
+	add_child(_perf_panel)
+
+
+func set_perf_visible(on: bool) -> void:
+	_perf_on = on
+	if _perf_panel != null:
+		_perf_panel.visible = on
+	for b in _perf_buttons:
+		b.text = "Производительность: вкл" if on else "Производительность: выкл"
+
+
+func set_perf_stats(st: Dictionary) -> void:
+	_perf_snapshot = st.duplicate()
+	if _perf_label == null or not _perf_on:
+		return
+	var lines: Array[String] = []
+	lines.append("FPS: %d  кадр: %.2f мс" % [int(st.get("fps", 0)), float(st.get("frame_ms", 0.0))])
+	lines.append("худший: %.2f мс  p95: %.2f мс" % [float(st.get("worst_ms", 0.0)), float(st.get("p95_ms", 0.0))])
+	lines.append("draw calls: %d" % int(st.get("draw_calls", 0)))
+	lines.append("треугольники: %d" % int(st.get("triangles", 0)))
+	lines.append("текстуры: %.1f МБ  память: %.1f МБ" % [float(st.get("tex_mem_mb", 0.0)), float(st.get("mem_mb", 0.0))])
+	lines.append("чанков: %d/%d  зверей: %d" % [int(st.get("chunks_loaded", 0)), int(st.get("chunks_total", 0)), int(st.get("animals", 0))])
+	_perf_label.text = "\n".join(lines)
+
+
+## Отчёт для пользователя: устройство, настройки и свежие цифры (в буфер обмена).
+func copy_perf_report() -> void:
+	var st := _perf_snapshot
+	var version := String(ProjectSettings.get_setting("application/config/version", "0.2.0"))
+	var method := String(ProjectSettings.get_setting("rendering/renderer/rendering_method", "?"))
+	var lines := PackedStringArray([
+		"Охота 3D — отчёт о производительности (версия %s)" % version,
+		"Устройство: %s | ОС: %s | рендер: %s" % [OS.get_model_name(), OS.get_name(), method],
+		"Качество: %s | чувствительность: %.2f | громкость: %.2f/%.2f/%.2f | кнопки: %.2f" % [
+			String(GameState.quality_mode), GameState.mouse_sens, GameState.vol_master, GameState.vol_sfx, GameState.vol_music, GameState.touch_btn_scale],
+		"FPS: %d | кадр: %.2f мс | худший: %.2f мс | p95: %.2f мс" % [
+			int(st.get("fps", 0)), float(st.get("frame_ms", 0.0)), float(st.get("worst_ms", 0.0)), float(st.get("p95_ms", 0.0))],
+		"draw calls: %d | треугольники: %d" % [int(st.get("draw_calls", 0)), int(st.get("triangles", 0))],
+		"текстуры: %.1f МБ | память процесса: %.1f МБ" % [float(st.get("tex_mem_mb", 0.0)), float(st.get("mem_mb", 0.0))],
+		"чанков загружено: %d/%d | зверей: %d" % [int(st.get("chunks_loaded", 0)), int(st.get("chunks_total", 0)), int(st.get("animals", 0))],
+	])
+	DisplayServer.clipboard_set("\n".join(lines))
+	toast("Отчёт о производительности скопирован — вставьте в письмо/чат", 3.0)
 
 
 func set_fps(value: int) -> void:
@@ -1049,6 +1115,18 @@ func _build_menus() -> void:
 	p_sound.pressed.connect(_on_ui_click)
 	p_sound.pressed.connect(func() -> void: sound_toggle_requested.emit())
 	pv.add_child(p_sound)
+	var p_perf := _button("Производительность: выкл")
+	p_perf.pressed.connect(_on_ui_click)
+	p_perf.pressed.connect(func() -> void:
+		GameState.perf_overlay_on = not GameState.perf_overlay_on
+		GameState.save()
+		set_perf_visible(GameState.perf_overlay_on))
+	pv.add_child(p_perf)
+	_perf_buttons.append(p_perf)
+	var p_report := _button("Скопировать отчёт о производительности")
+	p_report.pressed.connect(_on_ui_click)
+	p_report.pressed.connect(copy_perf_report)
+	pv.add_child(p_report)
 	# Настройки под себя (блок 5): чувствительность, громкости, размер кнопок.
 	_add_slider_row(pv, "Чувствительность обзора", 0.4, 2.0, GameState.mouse_sens, func(v: float, commit: bool) -> void:
 		GameState.mouse_sens = v

@@ -17,6 +17,11 @@ var tree_positions: PackedVector3Array = PackedVector3Array()
 var _rng := RandomNumberGenerator.new()
 
 
+## Сколько чанков загружено (этап 2): до чанкового рефактора карта — один кусок.
+func chunk_counts() -> Dictionary:
+	return {"loaded": 1, "total": 1}
+
+
 func build() -> Dictionary:
 	_rng.seed = 20270101
 	_build_terrain()
