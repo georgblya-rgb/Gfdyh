@@ -515,9 +515,14 @@ jobs:
           if [ -f logcat.txt ]; then
             echo "== logcat BOOT lines:"
             grep "BOOT:" logcat.txt | head -n 20 || true
+            grep "BOOT:" logcat.txt | head -n 12 | while IFS= read -r l; do echo "::error::bootlog: $l"; done
             grep -q "BOOT: MENU_OK" logcat.txt && menu_ok=1
-            hits=$(grep -E "FATAL EXCEPTION|signal 11|SIGSEGV|SIGABRT|SCRIPT ERROR|OutOfMemoryError|lowmemorykiller.*ru.hunt3d" logcat.txt | head -n 10 || true)
-            if [ -n "$hits" ]; then echo "::error::fatal lines in logcat:"; echo "$hits"; fail=1; fi
+            hits=$(grep -E "FATAL EXCEPTION|signal 11|SIGSEGV|SIGABRT|SCRIPT ERROR|OutOfMemoryError|lowmemorykiller.*ru.hunt3d|godot.*error|ERROR:.*\.gd" logcat.txt | head -n 10 || true)
+            if [ -n "$hits" ]; then
+              echo "::error::fatal lines in logcat:"
+              grep -E "FATAL EXCEPTION|signal 11|SIGSEGV|SIGABRT|SCRIPT ERROR|OutOfMemoryError|lowmemorykiller.*ru.hunt3d|godot.*error|ERROR:.*\.gd" logcat.txt | head -n 10 | while IFS= read -r l; do echo "::error::fatal: $l"; done
+              fail=1
+            fi
           fi
           if [ "$menu_ok" != 1 ]; then echo "::error::MENU_OK not seen (boot.log nor logcat) - app did not reach menu"; fail=1; fi
           if [ "$fail" = 1 ]; then exit 1; fi
