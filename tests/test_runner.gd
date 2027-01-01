@@ -271,6 +271,12 @@ func _run_tests() -> void:
 	var left_over: int = GameState.unload_car_trunk()
 	check(left_over == 0 and int(GameState.stock["meat"]) == 5, "багажник: выгрузка обратно на себя")
 
+	print("-- этап 2: приманка и засидка --")
+	_fresh(1000)
+	check(not bool(GameState.buy_bait()["ok"]) == false and GameState.baits == 1, "приманка: куплена за 25$")
+	check(bool(GameState.buy_blind()["ok"]) and GameState.has_blind, "засидка: куплена за 150$")
+	check(not bool(GameState.buy_blind()["ok"]), "засидка: вторая не продаётся")
+
 	print("-- сохранение/загрузка, битый сейв --")
 	_fresh(0)
 	GameState.money = 777

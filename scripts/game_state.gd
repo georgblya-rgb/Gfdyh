@@ -770,6 +770,26 @@ func buy_factory_upgrade() -> Dictionary:
 	return {"ok": true, "reason": "", "level": factory_level}
 
 
+## Приманка — расходник (этап 2): ставится клавишей X, звери идут на запах.
+func buy_bait() -> Dictionary:
+	if not spend(BAIT_PRICE):
+		return {"ok": false, "reason": "money"}
+	baits += 1
+	save()
+	return {"ok": true, "reason": "bait"}
+
+
+## Засидка — складная ширма (этап 2): куплена один раз, ставится клавишей Z.
+func buy_blind() -> Dictionary:
+	if has_blind:
+		return {"ok": false, "reason": "owned"}
+	if not spend(BLIND_PRICE):
+		return {"ok": false, "reason": "money"}
+	has_blind = true
+	save()
+	return {"ok": true, "reason": "blind"}
+
+
 func buy_dog() -> Dictionary:
 	if has_dog:
 		return {"ok": false, "reason": "owned"}

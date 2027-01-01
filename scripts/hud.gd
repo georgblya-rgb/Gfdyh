@@ -16,6 +16,8 @@ signal shop_requested
 signal village_requested
 signal car_requested
 signal crouch_requested
+signal bait_requested
+signal blind_requested
 signal flashlight_requested
 ## Сенсорная кнопка «Цель» зажата/отпущена (main -> Weapon.set_aiming).
 signal aim_changed(on: bool)
@@ -1058,6 +1060,8 @@ func _build_touch_ui() -> void:
 		["Присед", "crouch"],
 		["Фонарь", "flash"],
 		["Карта", "map"],
+		["Приманка", "bait"],
+		["Засидка", "blind"],
 	]
 	for def in defs:
 		var b := _button(def[0])
@@ -1080,6 +1084,10 @@ func _build_touch_ui() -> void:
 				b.pressed.connect(func() -> void: flashlight_requested.emit())
 			"map":
 				b.pressed.connect(func() -> void: toggle_bigmap())
+			"bait":
+				b.pressed.connect(func() -> void: bait_requested.emit())
+			"blind":
+				b.pressed.connect(func() -> void: blind_requested.emit())
 		column.add_child(b)
 		_touch_buttons.append(b)
 

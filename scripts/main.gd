@@ -84,6 +84,13 @@ var _track_mat: StandardMaterial3D
 var _drop_mesh: SphereMesh
 var _drop_mat: StandardMaterial3D
 var _wind_t: float = 0.0
+## --- этап 2 блок 3: приманка и засидка
+var _bait_node: MeshInstance3D = null
+var _bait_pos := Vector3.INF
+var _bait_until: float = -1.0
+var _blind_node: Node3D = null
+var _blind_pos := Vector3.ZERO
+var _blind_fwd := Vector3.FORWARD
 var _screenshot_preset: String = ""
 var _animal_cache: Dictionary = {}
 var _offline_report: String = ""
@@ -169,6 +176,12 @@ func _ready() -> void:
 	_hud.flashlight_requested.connect(func() -> void:
 		if _state == UiState.PLAYING:
 			Input.action_press("flashlight"))
+	_hud.bait_requested.connect(func() -> void:
+		if _state == UiState.PLAYING:
+			Input.action_press("place_bait"))
+	_hud.blind_requested.connect(func() -> void:
+		if _state == UiState.PLAYING:
+			Input.action_press("place_blind"))
 	_hud.aim_changed.connect(func(on: bool) -> void:
 		if _weapon != null:
 			_weapon.set_aiming(on))
@@ -288,6 +301,8 @@ func _setup_input() -> void:
 	_add_key("headlights", KEY_L)
 	_add_key("perf_overlay", KEY_F6)
 	_add_key("harvest", KEY_E)
+	_add_key("place_bait", KEY_X)
+	_add_key("place_blind", KEY_Z)
 
 
 func _input(event: InputEvent) -> void:
@@ -335,6 +350,10 @@ func _input(event: InputEvent) -> void:
 		_weapon.toggle_flashlight()
 	elif event.is_action_pressed("reload"):
 		_weapon.start_reload()
+	elif event.is_action_pressed("place_bait"):
+		_place_bait()
+	elif event.is_action_pressed("place_blind"):
+		_place_blind()
 	elif event.is_action_pressed("perf_overlay"):
 		GameState.perf_overlay_on = not GameState.perf_overlay_on
 		GameState.save()
@@ -880,6 +899,12 @@ func _reset_save() -> void:
 		_dog.queue_free()
 		_dog = null
 	_carcasses.clear()
+	_bait_pos = Vector3.INF
+	_bait_until = -1.0
+	if _bait_node != null:
+		_bait_node.visible = false
+	if _blind_node != null:
+		_blind_node.visible = false
 	_harvest_target = null
 	_harvest_t = 0.0
 	if _car != null:
@@ -1200,6 +1225,113 @@ func _update_harvest(delta: float) -> void:
 		_hud.set_hint("Удерживайте E — разделать тушу (%s)" % target.data.display_name)
 
 
+## --- этап 2: среда для животных и игрока
+func env_day_factor() -> float:
+	return _day_factor
+
+
+func env_rain() -> float:
+	return _rain_k
+
+
+func bait_position() -> Vector3:
+	if _time > _bait_until:
+		return Vector3.INF
+	return _bait_pos
+
+
+## Игрок за засидкой в приседе — почти невидим (чувства зверей ×0.35).
+func player_concealed() -> bool:
+	if _blind_node == null or _player == null:
+		return false
+	if not bool(_player.get("crouching")):
+		return false
+	var to_p := _player.global_position - _blind_pos
+	to_p.y = 0.0
+	if to_p.length() > 1.8:
+		return false
+	# игрок позади ширмы относительно её «лица»
+	return to_p.normalized().dot(_blind_fwd) < -0.15
+
+
+func _place_bait() -> void:
+	if _state != UiState.PLAYING or (_car != null and _car.driving):
+		return
+	if GameState.baits <= 0:
+		_hud.toast("Нет приманок — купите в магазине (B, 25$)")
+		return
+	GameState.baits -= 1
+	GameState.save()
+	var fwd := -_player.global_transform.basis.z
+	fwd.y = 0.0
+	fwd = fwd.normalized()
+	_bait_pos = TerrainMath.ground_pos(_player.global_position.x + fwd.x * 2.0, _player.global_position.z + fwd.z * 2.0, 0.1)
+	_bait_until = _time + 120.0
+	if _bait_node == null:
+		_bait_node = MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.35
+		sm.height = 0.35
+		sm.radial_segments = 8
+		sm.rings = 4
+		var bm := StandardMaterial3D.new()
+		bm.albedo_color = Color(0.42, 0.30, 0.14)
+		bm.roughness = 1.0
+		_bait_node.mesh = sm
+		_bait_node.material_override = bm
+		_bait_node.name = "Bait"
+		add_child(_bait_node)
+	_bait_node.global_position = _bait_pos
+	_bait_node.visible = true
+	_hud.toast("Приманка поставлена: звери подойдут на запах", 2.5)
+
+
+func _place_blind() -> void:
+	if _state != UiState.PLAYING or (_car != null and _car.driving):
+		return
+	if not GameState.has_blind:
+		_hud.toast("Засидки нет — купите в магазине (B, 150$)")
+		return
+	var fwd := -_player.global_transform.basis.z
+	fwd.y = 0.0
+	fwd = fwd.normalized()
+	_blind_fwd = fwd
+	_blind_pos = TerrainMath.ground_pos(_player.global_position.x + fwd.x * 1.3, _player.global_position.z + fwd.z * 1.3, 0.0)
+	if _blind_node == null:
+		_blind_node = Node3D.new()
+		_blind_node.name = "Blind"
+		var screen := MeshInstance3D.new()
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(2.4, 1.5)
+		pm.orientation = PlaneMesh.FACE_Z
+		screen.mesh = pm
+		var sm := StandardMaterial3D.new()
+		sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+		sm.alpha_scissor_threshold = 0.45
+		sm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		if ResourceLoader.exists("res://assets/textures/foliage.png"):
+			sm.albedo_texture = ResourceLoader.load("res://assets/textures/foliage.png")
+		sm.albedo_color = Color(0.75, 0.85, 0.65)
+		screen.material_override = sm
+		screen.position = Vector3(0, 1.05, 0)
+		screen.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_blind_node.add_child(screen)
+		for sx in [-1.05, 1.05]:
+			var post := MeshInstance3D.new()
+			var cm := CylinderMesh.new()
+			cm.top_radius = 0.035
+			cm.bottom_radius = 0.045
+			cm.height = 1.8
+			post.mesh = cm
+			post.position = Vector3(sx, 0.9, 0)
+			_blind_node.add_child(post)
+		add_child(_blind_node)
+	_blind_node.global_position = _blind_pos
+	_blind_node.rotation.y = atan2(-fwd.x, -fwd.z)
+	_blind_node.visible = true
+	_hud.toast("Засидка поставлена. Присядьте (C) за ширмой", 2.5)
+
+
 ## Проверка цепочки заданий старосты (этап 2): advance при выполнении.
 ## Реализация — вместе с квестами; пока только проверка гигантского зверя выше.
 func _check_quests() -> void:
@@ -1259,8 +1391,9 @@ func _spawn_animal(forced_key: String = "", forced_pos: Vector3 = Vector3.ZERO, 
 		spawn_pos = _find_spawn_pos()
 	var a := Animal.new()
 	a.name = "Animal_" + data.key
-	if randf() < 0.02:
-		a.golden = true ## редкий золотой зверь: x2 мяса, запись в журнал (блок 4)
+	var gold_chance := 0.06 if _day_factor < 0.35 else 0.02
+	if randf() < gold_chance:
+		a.golden = true ## редкий золотой зверь: x2 мяса; ночью шанс x3 (этап 2)
 	a.setup(data, _player, spawn_pos)
 	add_child(a)
 	a.global_position = spawn_pos + Vector3(0, 0.3, 0)

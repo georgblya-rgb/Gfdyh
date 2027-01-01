@@ -280,6 +280,14 @@ func _physics_process(delta: float) -> void:
 		State.ATTACK:
 			desired = _attack_update(player_pos, dist, delta)
 
+	# Приманка (main): спокойный зверь идёт к ней и пасётся рядом (этап 2).
+	if state != State.ALERT and state != State.FLEE and state != State.ATTACK:
+		var bp := _bait_position()
+		if is_finite(bp.x):
+			var bd := _dist_xz(global_position, bp)
+			if bd > 5.0 and bd < 38.0:
+				desired = _steer(bp, data.speed * 0.42)
+
 	_leg_slow_time = maxf(0.0, _leg_slow_time - delta)
 	desired *= _speed_factor()
 	var accel := 1.0 - exp(-delta * 4.0)
@@ -410,8 +418,28 @@ func _sense_update(player_pos: Vector3, to_player: Vector3, dist: float, delta: 
 		if nv is float or nv is int:
 			noise = float(nv)
 	var react := data.reaction_distance
+	# Среда (этап 2): ночью мирные видят чуть хуже, хищники чуют активнее;
+	# дождь глушит зрение и слух. Засидка (main.player_concealed) режет давление.
+	var sight_mod := 1.0
+	var hear_mod := 1.0
+	var pred_mod := 1.0
+	var concealed := false
+	var mm := _main()
+	if mm != null:
+		if mm.has_method("env_day_factor"):
+			var df := float(mm.call("env_day_factor"))
+			if df < 0.35:
+				sight_mod = 0.85
+				if data.aggressive:
+					pred_mod = 1.3
+		if mm.has_method("env_rain"):
+			if float(mm.call("env_rain")) > 0.4:
+				sight_mod *= 0.7
+				hear_mod = 0.75
+		if mm.has_method("player_concealed"):
+			concealed = bool(mm.call("player_concealed"))
 	# Зрение: спереди замечает быстрее; периферия слабая, но не нулевая.
-	var vis_range := react * 1.5 * (0.55 if crouch else 1.0)
+	var vis_range := react * 1.5 * pred_mod * sight_mod * (0.55 if crouch else 1.0)
 	if dist < vis_range and dist > 0.01:
 		var fwd := -global_transform.basis.z
 		fwd.y = 0.0
@@ -420,16 +448,18 @@ func _sense_update(player_pos: Vector3, to_player: Vector3, dist: float, delta: 
 		var cone := clampf((dot - 0.05) / 0.75, 0.12, 1.0)
 		pressure = maxf(pressure, (1.0 - dist / vis_range) * (0.35 + 0.75 * cone))
 	# Слух: бег слышно за ~35 м, присед почти нет.
-	var hear_range := 5.0 + noise * 30.0
+	var hear_range := (5.0 + noise * 30.0) * hear_mod
 	if noise > 0.03 and dist < hear_range:
 		pressure = maxf(pressure, (1.0 - dist / hear_range) * noise * 1.15)
 	# Запах: если ветер несёт запах игрока на зверя (игрок с подветренной стороны).
-	var smell_range := react * 1.15 * (0.65 if crouch else 1.0)
+	var smell_range := react * 1.15 * pred_mod * (0.65 if crouch else 1.0)
 	if dist < smell_range and dist > 0.01:
 		var from_player := (-to_player).normalized()
 		var fp := Vector2(from_player.x, from_player.z)
 		if fp.dot(TerrainMath.WIND_DIR) > 0.35:
 			pressure = maxf(pressure, (1.0 - dist / smell_range) * 0.8)
+	if concealed:
+		pressure *= 0.35
 	if pressure > 0.0:
 		_suspicion = clampf(_suspicion + pressure * delta * 1.6, 0.0, 1.0)
 	else:
@@ -546,6 +576,20 @@ func _blood_moved() -> void:
 	if _blood_acc >= 1.4:
 		_blood_acc = 0.0
 		_drop_blood()
+
+
+func _main() -> Node:
+	if _main_ref == null or not is_instance_valid(_main_ref):
+		_main_ref = get_tree().get_first_node_in_group("main")
+	return _main_ref
+
+
+## Позиция активной приманки из main; INF — приманки нет.
+func _bait_position() -> Vector3:
+	var m := _main()
+	if m != null and m.has_method("bait_position"):
+		return m.call("bait_position")
+	return Vector3.INF
 
 
 func _main_call(method: String, args: Array) -> void:

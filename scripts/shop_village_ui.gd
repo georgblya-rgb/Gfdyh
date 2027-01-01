@@ -186,6 +186,28 @@ func render_shop() -> void:
 	dog_card["hbox"].add_child(dog_btn)
 	_shop_body.add_child(dog_card["card"])
 
+	_shop_body.add_child(_section("На запах и тихо"))
+	var bait_card := _card_row("Приманка", "Ставится в лесу (X): звери подходят на запах. У вас: %d шт." % GameState.baits)
+	var bait_btn := _button("")
+	bait_btn.custom_minimum_size = Vector2(200, 52)
+	bait_btn.text = "Купить %d$" % GameState.BAIT_PRICE
+	bait_btn.disabled = GameState.money < GameState.BAIT_PRICE
+	bait_btn.pressed.connect(_buy_bait)
+	bait_card["hbox"].add_child(bait_btn)
+	_shop_body.add_child(bait_card["card"])
+	var blind_card := _card_row("Засидка", "Складная ширма (Z): в приседе за ней звери вас почти не видят")
+	var blind_btn := _button("")
+	blind_btn.custom_minimum_size = Vector2(200, 52)
+	if GameState.has_blind:
+		blind_btn.text = "Куплена"
+		blind_btn.disabled = true
+	else:
+		blind_btn.text = "Купить %d$" % GameState.BLIND_PRICE
+		blind_btn.disabled = GameState.money < GameState.BLIND_PRICE
+		blind_btn.pressed.connect(_buy_blind)
+	blind_card["hbox"].add_child(blind_btn)
+	_shop_body.add_child(blind_card["card"])
+
 	# Улучшения оружия по уровню охотника (блок 4)
 	_shop_body.add_child(_section("Улучшения оружия · уровень охотника %d" % GameState.hunter_level))
 	for key in GameState.WEAPON_KEYS:
@@ -449,6 +471,24 @@ func render_village() -> void:
 		fire_btn.pressed.connect(_fire.bind(key))
 		card["hbox"].add_child(fire_btn)
 		_village_body.add_child(card["card"])
+
+
+func _buy_bait() -> void:
+	var r := GameState.buy_bait()
+	if bool(r.get("ok", false)):
+		action_performed.emit("Приманка куплена. Ставить — клавиша X в лесу")
+	else:
+		action_performed.emit("Не хватает денег на приманку")
+	render_shop()
+
+
+func _buy_blind() -> void:
+	var r := GameState.buy_blind()
+	if bool(r.get("ok", false)):
+		action_performed.emit("Засидка куплена. Ставить — клавиша Z, сидеть в приседе (C)")
+	else:
+		action_performed.emit("Не удалось купить засидку: " + _reason_text(String(r.get("reason", ""))))
+	render_shop()
 
 
 func _buy_dog() -> void:
