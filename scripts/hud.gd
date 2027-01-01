@@ -87,6 +87,7 @@ var _perf_label: Label
 var _perf_on: bool = false
 var _perf_snapshot: Dictionary = {}
 var _perf_buttons: Array[Button] = []
+var _wind_widget: WindIndicator
 
 
 class Joystick:
@@ -186,6 +187,42 @@ func _process(delta: float) -> void:
 		_hit_timer -= delta
 		if _hit_timer <= 0.0 and _hitmarker != null:
 			_hitmarker.visible = false
+
+
+class WindIndicator:
+	extends Control
+	## Ветер и шум (этап 2): стрелка ветра относительно взгляда (вверх=по ветру
+	## впереди), 3 полоски шума игрока, красный глаз — зверь встревожен.
+	var wind_angle: float = 0.0 ## atan2(вправо, вперёд): 0 — ветер дует вперёд
+	var noise01: float = 0.0
+	var alert01: float = 0.0
+
+	func _draw() -> void:
+		var c := size * 0.5
+		c.y = size.y * 0.38
+		draw_circle(c, size.y * 0.34, Color(0.04, 0.07, 0.05, 0.72))
+		draw_arc(c, size.y * 0.34, 0.0, TAU, 28, Color(1, 1, 1, 0.30), 1.5, true)
+		# стрелка ветра (поворот по часовой): верх = направление взгляда
+		draw_set_transform(c, wind_angle, Vector2.ONE)
+		var r := size.y * 0.26
+		draw_colored_polygon(PackedVector2Array([
+			Vector2(0, -r), Vector2(r * 0.45, r * 0.3), Vector2(0, r * 0.05), Vector2(-r * 0.45, r * 0.3)]),
+			Color(0.62, 0.82, 0.95, 0.95))
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		# шум: три сегмента снизу
+		var bw := size.x * 0.22
+		var bh := size.y * 0.10
+		var y0 := size.y * 0.82
+		for i in 3:
+			var on := noise01 * 3.0 > float(i)
+			var col := Color(0.545, 0.831, 0.314, 0.95) if i == 0 else (Color(0.95, 0.75, 0.30, 0.95) if i == 1 else Color(0.93, 0.38, 0.28, 0.95))
+			if not on:
+				col.a = 0.25
+			draw_rect(Rect2(c.x - bw * 1.6 + float(i) * bw * 1.15, y0, bw, bh), col, true)
+		if alert01 > 0.35:
+			var ec := Vector2(size.x - size.y * 0.18, size.y * 0.18)
+			draw_circle(ec, size.y * 0.10, Color(0.93, 0.38, 0.28, 0.95))
+			draw_circle(ec, size.y * 0.045, Color(0.05, 0.05, 0.05))
 
 
 class Minimap:
@@ -428,6 +465,16 @@ func copy_perf_report() -> void:
 func set_harvest_visible(on: bool) -> void:
 	if _harvest_btn != null:
 		_harvest_btn.visible = on and touch_mode
+
+
+## Ветер относительно взгляда (рад), шум игрока 0..1, тревога зверей 0..1.
+func set_wind_indicator(angle: float, noise01: float, alert01: float) -> void:
+	if _wind_widget == null:
+		return
+	_wind_widget.wind_angle = angle
+	_wind_widget.noise01 = clampf(noise01, 0.0, 1.0)
+	_wind_widget.alert01 = clampf(alert01, 0.0, 1.0)
+	_wind_widget.queue_redraw()
 
 
 func set_fps(value: int) -> void:
@@ -812,6 +859,18 @@ func _build_hud() -> void:
 	_minimap.offset_bottom = 160
 	_minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_minimap)
+
+	# Ветер/шум слева от тостов (ставит main каждые 0.25 с).
+	_wind_widget = WindIndicator.new()
+	_wind_widget.name = "WindIndicator"
+	_wind_widget.anchor_left = 0.5
+	_wind_widget.anchor_right = 0.5
+	_wind_widget.offset_left = -335
+	_wind_widget.offset_right = -258
+	_wind_widget.offset_top = 8
+	_wind_widget.offset_bottom = 82
+	_wind_widget.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_wind_widget)
 
 
 func _controls_text() -> String:

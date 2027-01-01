@@ -76,12 +76,21 @@ var _carcasses: Array = []
 var _harvest_target = null
 var _harvest_t: float = 0.0
 var _harvest_from := Vector3.ZERO
+## --- этап 2 блок 3: пулы следов и помёта
+var _track_pool: Array = []     ## [{n: MeshInstance3D, life: float, max: float}]
+var _drop_pool: Array = []
+var _track_mesh: CylinderMesh
+var _track_mat: StandardMaterial3D
+var _drop_mesh: SphereMesh
+var _drop_mat: StandardMaterial3D
+var _wind_t: float = 0.0
 var _screenshot_preset: String = ""
 var _animal_cache: Dictionary = {}
 var _offline_report: String = ""
 
 
 func _ready() -> void:
+	add_to_group("main")
 	_parse_args()
 	_setup_input()
 	_build_environment()
@@ -605,6 +614,11 @@ func _process(delta: float) -> void:
 		else:
 			_hud.set_hint(_current_hint())
 	_update_harvest(delta)
+	_update_trace_pools(delta)
+	_wind_t -= delta
+	if _wind_t <= 0.0:
+		_wind_t = 0.25
+		_update_wind_indicator()
 	# Вес рюкзака влияет на скорость пешком (этап 2).
 	if _player != null:
 		_player.load_mult = GameState.load_speed_mult()
@@ -1022,6 +1036,86 @@ func _after_car_exit() -> void:
 		_hud.toast("Рюкзак полон: %d предм. осталось в багажнике" % left, 2.5)
 
 
+func _ensure_trace_assets() -> void:
+	if _track_mesh != null:
+		return
+	_track_mesh = CylinderMesh.new()
+	_track_mesh.top_radius = 0.16
+	_track_mesh.bottom_radius = 0.19
+	_track_mesh.height = 0.02
+	_track_mesh.radial_segments = 8
+	_track_mat = StandardMaterial3D.new()
+	_track_mat.albedo_color = Color(0.20, 0.15, 0.09)
+	_track_mat.roughness = 1.0
+	_drop_mesh = SphereMesh.new()
+	_drop_mesh.radius = 0.10
+	_drop_mesh.height = 0.20
+	_drop_mesh.radial_segments = 7
+	_drop_mesh.rings = 4
+	_drop_mat = StandardMaterial3D.new()
+	_drop_mat.albedo_color = Color(0.28, 0.20, 0.10)
+	_drop_mat.roughness = 1.0
+
+
+func _pool_spawn(pool: Array, mesh: Mesh, mat: Material, cap: int, life: float, pos: Vector3, scl: float) -> void:
+	_ensure_trace_assets()
+	var entry: Dictionary = {}
+	for e in pool:
+		if float(e["life"]) <= 0.0:
+			entry = e
+			break
+	if entry.is_empty():
+		if pool.size() >= cap:
+			# переиспользуем самый старый
+			var oldest: Dictionary = pool[0]
+			for e in pool:
+				if float(e["life"]) < float(oldest["life"]):
+					oldest = e
+			entry = oldest
+		else:
+			var node := MeshInstance3D.new()
+			node.mesh = mesh
+			node.material_override = mat
+			node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(node)
+			entry = {"n": node, "life": 0.0, "max": life}
+			pool.append(entry)
+	var node2: MeshInstance3D = entry["n"]
+	node2.global_position = TerrainMath.ground_pos(pos.x, pos.z, 0.015)
+	node2.rotation.y = randf() * TAU
+	node2.scale = Vector3(scl, 1.0, scl)
+	node2.visible = true
+	entry["life"] = life
+	entry["max"] = life
+	entry["scl"] = scl
+
+
+## Следы копыт (животные зовут из _blood_moved).
+func spawn_track(pos: Vector3) -> void:
+	_pool_spawn(_track_pool, _track_mesh, _track_mat, 70, 90.0, pos, randf_range(0.8, 1.3))
+
+
+## Помёт зверя — ещё один знак для выслеживания.
+func spawn_dropping(pos: Vector3) -> void:
+	_pool_spawn(_drop_pool, _drop_mesh, _drop_mat, 24, 150.0, pos, randf_range(0.8, 1.2))
+
+
+func _update_trace_pools(delta: float) -> void:
+	for pool in [_track_pool, _drop_pool]:
+		for e in pool:
+			var life := float(e["life"]) - delta
+			e["life"] = life
+			var node: MeshInstance3D = e["n"]
+			if life <= 0.0:
+				node.visible = false
+				continue
+			var fade_from := float(e["max"]) * 0.18
+			if life < fade_from and life > 0.0:
+				var k := clampf(life / fade_from, 0.0, 1.0)
+				var scl := float(e.get("scl", 1.0)) * k
+				node.scale = Vector3(scl, 1.0, scl)
+
+
 ## Ближайшая туша в радиусе разделки (3.5 м) или null.
 func _nearest_carcass() -> Animal:
 	var best: Animal = null
@@ -1035,6 +1129,24 @@ func _nearest_carcass() -> Animal:
 			best_d = d
 			best = a
 	return best
+
+
+## Ветер/шум/тревога для HUD-виджета (этап 2, каждые 0.25 с).
+func _update_wind_indicator() -> void:
+	if _hud == null or _player == null or _player.camera == null:
+		return
+	var basis := _player.camera.global_transform.basis
+	var fwd := Vector2(-basis.z.x, -basis.z.z).normalized()
+	var right := Vector2(basis.x.x, basis.x.z).normalized()
+	var wind := TerrainMath.WIND_DIR.normalized()
+	var local := Vector2(wind.dot(right), wind.dot(fwd))
+	var ang := atan2(local.x, local.y)
+	var alert := 0.0
+	for a in _animals:
+		var an := a as Animal
+		if is_instance_valid(an):
+			alert = maxf(alert, float(an.get("_suspicion")))
+	_hud.set_wind_indicator(ang, float(_player.noise_level) / 1.2, alert)
 
 
 ## Завершить разделку: мясо в рюкзак по вместимости, туша убирается.

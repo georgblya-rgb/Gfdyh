@@ -23,6 +23,9 @@ var _home := Vector3.ZERO
 var _target := Vector3.ZERO
 var _state_time: float = 0.0
 var _far_t: float = 0.0 ## этап 2: троттлинг чувств дальних животных
+var _track_acc: float = 0.0
+var _drop_acc: float = 0.0
+var _main_ref: Node = null
 var _state_duration: float = 3.0
 var _walk_phase: float = 0.0
 var _flash_time: float = 0.0
@@ -517,17 +520,39 @@ func _attack_update(player_pos: Vector3, dist: float, delta: float) -> Vector3:
 			return _steer(player_pos, data.speed * 0.92)
 
 
-## След крови раненого зверя: капля каждые ~1.4 м, тускнеет за ~50 с.
+## Следы (этап 2): копыта каждые ~1.3 м у живого зверя; кровь раненого —
+## капля каждые ~1.4 м; помёт редко. Животный след читает игрок, а не ИИ.
 func _blood_moved() -> void:
 	var d := Vector2(global_position.x - _prev_pos.x, global_position.z - _prev_pos.z).length()
 	_prev_pos = global_position
-	if data == null or health >= data.health or state == State.DEAD:
+	if data == null or state == State.DEAD:
+		_blood_acc = 0.0
+		_track_acc = 0.0
+		return
+	if d > 0.01:
+		_track_acc += d
+		_drop_acc += d
+		if _track_acc >= 1.3:
+			_track_acc = 0.0
+			_main_call("spawn_track", [global_position])
+		if _drop_acc >= 18.0:
+			_drop_acc = 0.0
+			if randf() < 0.3:
+				_main_call("spawn_dropping", [global_position])
+	if health >= data.health:
 		_blood_acc = 0.0
 		return
 	_blood_acc += d
 	if _blood_acc >= 1.4:
 		_blood_acc = 0.0
 		_drop_blood()
+
+
+func _main_call(method: String, args: Array) -> void:
+	if _main_ref == null or not is_instance_valid(_main_ref):
+		_main_ref = get_tree().get_first_node_in_group("main")
+	if _main_ref != null and _main_ref.has_method(method):
+		_main_ref.callv(method, args)
 
 
 func _drop_blood(force: bool = false) -> void:
