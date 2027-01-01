@@ -181,23 +181,21 @@ jobs:
       - name: Export log diagnostics
         if: always()
         run: |
-          for f in editor.log export-android.log export-windows.log; do
+          clean() { sed 's/\x1b\[[0-9;]*m//g' | sed 's/%/%25/g; s/\r//g'; }
+          for f in export-android.log export-windows.log; do
             [ -f "$f" ] || continue
-            echo "== $f"
-            head -n 45 "$f" | while IFS= read -r line; do
-              msg=$(echo "HEAD: $line" | sed 's/%/%25/g; s/\r//g')
-              echo "::error file=$f::$msg"
+            echo "== $f HEAD"
+            head -n 45 "$f" | clean | while IFS= read -r line; do
+              echo "::error file=$f::HEAD: $line"
             done
-            grep -n -iE "error|failed|exception|not found|invalid" "$f" | head -n 30 | while IFS= read -r line; do
-              msg=$(echo "$line" | sed 's/%/%25/g; s/\r//g')
-              echo "::error file=$f::$msg"
+            echo "== $f ERRORS"
+            grep -n -iE "error|failed|exception|not found|invalid" "$f" | head -n 20 | clean | while IFS= read -r line; do
+              echo "::error file=$f::$line"
             done
           done
           {
             echo "## export-android.log tail"
-            tail -n 80 export-android.log 2>/dev/null || true
-            echo "## editor.log (sdk) grep"
-            grep -iE "android|sdk|gradle" editor.log 2>/dev/null | head -n 40 || true
+            tail -n 60 export-android.log 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' || true
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Export Windows
