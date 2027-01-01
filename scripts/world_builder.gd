@@ -1,12 +1,16 @@
 class_name WorldBuilder
 extends Node3D
 ## Строит мир: землю 400x400 м (высоты и коллизия — из TerrainMath),
-## ~240 сосен, траву, камни и кусты MultiMesh чанками по 25 м по всей карте,
-## костёр в лагере (0, 30). Деревня строится отдельно (scripts/village.gd).
+## ~240 сосен, траву, камни и кусты MultiMesh. С этапа 2 декор живёт
+## ЧАНКАМИ 32x32 м: генерация один раз складывает данные (трансформы),
+## узлы создаются/выгружаются вокруг игрока менеджером ниже (очередь с
+## приоритетами, подготовка в WorkerThreadPool, бюджет 2 мс/кадр на узлы,
+## пул MultiMeshInstance3D). Террейн, озеро и лагерь загружены всегда.
+## Деревня строится отдельно (scripts/village.gd).
 
 const REF_MIN := Vector2(-200.0, -200.0)
 const REF_MAX := Vector2(200.0, 200.0)
-const CHUNK := 25.0
+const CHUNK := 32.0
 const TREE_TARGET := 240
 const GROUND_RES := 200
 
@@ -16,10 +20,38 @@ var tree_positions: PackedVector3Array = PackedVector3Array()
 
 var _rng := RandomNumberGenerator.new()
 
+## --- этап 2: данные чанков и менеджер загрузки
+const DECOR_R := {"low": 80.0, "medium": 120.0, "high": 160.0}
+const GRASS_R := {"low": 35.0, "medium": 45.0, "high": 55.0}
+const TREE_FULL_R := {"low": 55.0, "medium": 75.0, "high": 95.0}
+const BUSH_R := {"low": 70.0, "medium": 100.0, "high": 120.0}
+const ROCK_R := {"low": 120.0, "medium": 170.0, "high": 220.0}
+const FRAME_BUDGET_US := 2000
+const POOL_MAX := 96
+var _chunk_trees: Dictionary = {}       ## key -> {type_key: [items]}
+var _chunk_tree_col: Dictionary = {}    ## key -> [items] для коллизий стволов
+var _chunk_tf: Dictionary = {}          ## key -> {kind: Array[Transform3D]} (мировые)
+var _scatter_defs: Dictionary = {}      ## kind -> {"mesh": Mesh, "mat": Material}
+var _tree_part_sets: Array = []
+var _fb: Dictionary = {}
+var _all_keys: Array[String] = []
+var _loaded: Dictionary = {}            ## key -> Node3D (корень чанка)
+var _pending: Array[String] = []
+var _pending_prio: Dictionary = {}      ## key -> [cone(0/1), dist]
+var _prepped: Dictionary = {}
+var _inflight: Dictionary = {}          ## key -> true
+var _focus := Vector3.ZERO
+var _focus_dir := Vector3.FORWARD
+var _has_focus := false
+var _aim_boost := false
+var _quality := "high"
+var _eval_t := 0.0
+var _mmi_pool: Array[MultiMeshInstance3D] = []
 
-## Сколько чанков загружено (этап 2): до чанкового рефактора карта — один кусок.
+
+## Сколько чанков загружено / всего с данными.
 func chunk_counts() -> Dictionary:
-	return {"loaded": 1, "total": 1}
+	return {"loaded": _loaded.size(), "total": _all_keys.size()}
 
 
 func build() -> Dictionary:
@@ -30,6 +62,17 @@ func build() -> Dictionary:
 	_build_grass()
 	_build_rocks_and_bushes()
 	_build_camp()
+	# Множество ключей чанков из всех данных + стартовая прогрузка за экраном
+	# стартового меню (лагерь, радиус 120 м синхронно).
+	var keyset := {}
+	for k in _chunk_trees.keys():
+		keyset[k] = true
+	for k in _chunk_tf.keys():
+		keyset[k] = true
+	_all_keys.clear()
+	for k in keyset.keys():
+		_all_keys.append(String(k))
+	preload_chunks_around(Vector3(TerrainMath.CAMP_CENTER.x, 0.0, TerrainMath.CAMP_CENTER.y), 120.0)
 	return {"fire_light": fire_light, "tree_positions": tree_positions, "water_mat": _water_mat}
 
 
@@ -262,65 +305,42 @@ func _build_trees() -> void:
 	var birch_mat := _std_mat(Color(0.97, 0.95, 0.90), 1.0, _tex("res://assets/textures/bark.png"))
 	var birch_leaf := _std_mat(Color(0.78, 0.95, 0.62), 1.0, _tex("res://assets/textures/foliage.png"))
 
-	# Группируем по чанкам 25 м: ключ -> {"0": [...], "1": [...]} по типам,
-	# плюс общий список для тел коллизий.
-	var chunks := {}
-	var chunks_col := {}
+	# Группируем в ДАННЫЕ чанков (узлы создаёт менеджер загрузки, этап 2).
+	_tree_part_sets = part_sets
+	_fb = {
+		"trunk_mesh": trunk_mesh, "trunk_mat": trunk_mat,
+		"cone1": cone1, "cone2": cone2, "foliage_mat": foliage_mat,
+		"birch_trunk": birch_trunk, "birch_crown1": birch_crown1, "birch_crown2": birch_crown2,
+		"birch_mat": birch_mat, "birch_leaf": birch_leaf,
+	}
 	for p in placed:
 		var key := _chunk_key(p.x, p.z)
-		if not chunks.has(key):
-			chunks[key] = {}
-			chunks_col[key] = []
+		if not _chunk_trees.has(key):
+			_chunk_trees[key] = {}
+			_chunk_tree_col[key] = []
 		var type_key := "fb"
 		var s := _rng.randf_range(0.8, 1.35)
+		var h := 6.5 * s
 		if use_glb:
 			var roll := _rng.randf()
 			if roll < 0.18:
 				type_key = "birch" ## 4-й вид: берёза рядом с соснами
 				s = _rng.randf_range(0.85, 1.2)
+				h = 6.0 * s
 			else:
 				var ti := 0
 				if part_sets.size() > 1 and _rng.randf() < 0.45:
 					ti = 1
 				type_key = str(ti)
 				var target_h := _rng.randf_range(6.5, 9.5)
+				h = target_h
 				s = target_h / float(part_sets[ti]["height"])
-		var item := {"pos": p, "s": s, "rot": _rng.randf_range(0.0, TAU)}
-		if not chunks[key].has(type_key):
-			chunks[key][type_key] = []
-		chunks[key][type_key].append(item)
-		chunks_col[key].append(item)
-	for key in chunks.keys():
-		var entry: Dictionary = chunks[key]
-		for type_key in entry.keys():
-			var items: Array = entry[type_key]
-			if type_key == "fb":
-				_add_multimesh_part(items, trunk_mesh, trunk_mat, Vector3(0, 1.4, 0), key)
-				_add_multimesh_part(items, cone1, foliage_mat, Vector3(0, 3.6, 0), key)
-				_add_multimesh_part(items, cone2, foliage_mat, Vector3(0, 5.2, 0), key)
-			elif type_key == "birch":
-				_add_multimesh_part(items, birch_trunk, birch_mat, Vector3(0, 1.7, 0), key)
-				_add_multimesh_part(items, birch_crown1, birch_leaf, Vector3(0, 3.9, 0), key)
-				_add_multimesh_part(items, birch_crown2, birch_leaf, Vector3(0.3, 5.0, 0.2), key)
-			else:
-				var ps: Dictionary = part_sets[int(type_key)]
-				for part in ps["parts"]:
-					_add_multimesh_part_tf(items, part["mesh"], null, part["transform"], key)
-		var body := StaticBody3D.new()
-		body.name = "Trees_" + key
-		body.collision_layer = 1
-		body.collision_mask = 0
-		for item in chunks_col[key]:
-			var p2: Vector3 = item["pos"]
-			var s2: float = item["s"]
-			var cs := CollisionShape3D.new()
-			var cyl := CylinderShape3D.new()
-			cyl.radius = 0.32 * minf(s2, 2.0)
-			cyl.height = 3.0 * minf(s2, 2.0)
-			cs.shape = cyl
-			cs.position = p2 + Vector3(0, 1.5 * minf(s2, 2.0), 0)
-			body.add_child(cs)
-		add_child(body)
+		var item := {"pos": p, "s": s, "rot": _rng.randf_range(0.0, TAU), "h": h}
+		if not _chunk_trees[key].has(type_key):
+			_chunk_trees[key][type_key] = []
+		_chunk_trees[key][type_key].append(item)
+		_chunk_tree_col[key].append(item)
+
 
 func _chunk_key(x: float, z: float) -> String:
 	var cx := int(floor((x - REF_MIN.x) / CHUNK))
@@ -337,52 +357,314 @@ func _load_glb_parts(path: String) -> Array:
 	return parts
 
 
-func _add_multimesh_part_tf(items: Array, mesh: Mesh, mat: Material, part_tf: Transform3D, chunk_key: String) -> void:
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = mesh
-	mm.instance_count = items.size()
-	for i in items.size():
-		var item: Dictionary = items[i]
-		var p: Vector3 = item["pos"]
-		var s: float = item["s"]
-		var rot: float = item["rot"]
-		var base := Transform3D(Basis(Vector3.UP, rot).scaled(Vector3.ONE * s), p)
-		mm.set_instance_transform(i, base * part_tf)
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	if mat != null:
+# ----------------------------------------------------- менеджер чанков (этап 2)
+
+func _chunk_center(key: String) -> Vector3:
+	var parts: PackedStringArray = key.split(",")
+	var cx := REF_MIN.x + (float(parts[0]) + 0.5) * CHUNK
+	var cz := REF_MIN.y + (float(parts[1]) + 0.5) * CHUNK
+	return Vector3(cx, 0.0, cz)
+
+
+## Игрок/камера сообщают фокус каждый кадр (дёшево); пересчёт — 4 раза/сек.
+func set_focus(pos: Vector3, view_dir: Vector3, aiming: bool) -> void:
+	_focus = pos
+	var d := Vector3(view_dir.x, 0.0, view_dir.z)
+	_focus_dir = d.normalized() if d.length() > 0.001 else Vector3.FORWARD
+	_aim_boost = aiming
+	_has_focus = true
+
+
+## Профили качества двигают дистанции LOD/видимости загруженных чанков.
+func set_quality_ranges(quality: String) -> void:
+	_quality = quality
+	for root_v in _loaded.values():
+		var root := root_v as Node3D
+		for child in root.get_children():
+			if child is MultiMeshInstance3D:
+				_apply_vis_range(child as MultiMeshInstance3D)
+
+
+func _vis_end_for(kind: String) -> float:
+	match kind:
+		"grass":
+			return float(GRASS_R.get(_quality, 55.0))
+		"tree_full":
+			return float(TREE_FULL_R.get(_quality, 95.0))
+		"tree_imp":
+			return float(DECOR_R.get(_quality, 160.0)) + 80.0
+		"bush", "stump", "log":
+			return float(BUSH_R.get(_quality, 120.0))
+		"rock":
+			return float(ROCK_R.get(_quality, 220.0))
+	return 300.0
+
+
+func _apply_vis_range(mmi: MultiMeshInstance3D) -> void:
+	var kind := String(mmi.get_meta("kind", ""))
+	if kind == "tree_imp":
+		mmi.visibility_range_begin = float(TREE_FULL_R.get(_quality, 95.0)) * 0.85
+		mmi.visibility_range_end = _vis_end_for(kind)
+		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+	elif kind == "tree_full" or kind == "grass":
+		mmi.visibility_range_begin = 0.0
+		mmi.visibility_range_end = _vis_end_for(kind)
+		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+	else:
+		mmi.visibility_range_begin = 0.0
+		mmi.visibility_range_end = _vis_end_for(kind)
+		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+
+
+## Синхронная прогрузка радиуса (стартовый экран): тяжёлый путь без бюджета.
+func preload_chunks_around(center: Vector3, radius: float) -> void:
+	for key in _all_keys:
+		var c := _chunk_center(key)
+		if Vector2(c.x - center.x, c.z - center.z).length() <= radius + CHUNK * 0.7:
+			if not _loaded.has(key):
+				_create_chunk(key, _prep_chunk_data(key))
+
+
+func _process(delta: float) -> void:
+	if not _has_focus:
+		return
+	_eval_t -= delta
+	if _eval_t <= 0.0:
+		_eval_t = 0.25
+		_evaluate_chunks()
+	# Подготовка в воркерах, создание узлов в главном потоке с бюджетом 2 мс.
+	for key in _pending:
+		if _inflight.size() >= 4:
+			break
+		if not _prepped.has(key) and not _inflight.has(key):
+			_submit_prep(key)
+	var budget_end := Time.get_ticks_usec() + FRAME_BUDGET_US
+	while not _pending.is_empty() and Time.get_ticks_usec() < budget_end:
+		var key: String = _pending[0]
+		if _prepped.has(key):
+			_pending.pop_front()
+			_pending_prio.erase(key)
+			_create_chunk(key, _prepped[key])
+			_prepped.erase(key)
+		else:
+			break
+
+
+func _evaluate_chunks() -> void:
+	var decor_r := float(DECOR_R.get(_quality, 160.0))
+	if _aim_boost:
+		decor_r *= 1.5
+	# Кандидаты в загрузку/выгрузку по расстоянию; конус 45°+30° запаса —
+	# приоритет тем, кто впереди (резкий поворот не открывает пустоту).
+	var new_prio := {}
+	for key in _all_keys:
+		var c := _chunk_center(key)
+		var to := Vector2(c.x - _focus.x, c.z - _focus.z)
+		var dist := to.length()
+		var in_cone := false
+		if dist > 0.01:
+			in_cone = to.normalized().dot(Vector2(_focus_dir.x, _focus_dir.z)) > 0.2588
+		var need_r := decor_r * (1.35 if in_cone else 1.0)
+		if _loaded.has(key):
+			if dist > need_r * 1.3:
+				_unload_chunk(key)
+			else:
+				_set_chunk_near(key, dist < 70.0)
+		elif dist <= need_r:
+			new_prio[key] = [0 if in_cone else 1, dist]
+	_pending_prio = new_prio
+	_pending.clear()
+	for key in _pending_prio.keys():
+		_pending.append(String(key))
+	_pending.sort_custom(func(a: String, b: String) -> bool:
+		var pa: Array = _pending_prio[a]
+		var pb: Array = _pending_prio[b]
+		if int(pa[0]) != int(pb[0]):
+			return int(pa[0]) < int(pb[0])
+		return float(pa[1]) < float(pb[1]))
+
+
+func _set_chunk_near(key: String, near: bool) -> void:
+	var root := _loaded.get(key) as Node3D
+	if root == null:
+		return
+	if bool(root.get_meta("near", false)) == near:
+		return
+	root.set_meta("near", near)
+	for child in root.get_children():
+		if child is StaticBody3D:
+			(child as StaticBody3D).collision_layer = 1 if near else 0
+		elif child is MultiMeshInstance3D:
+			var mmi := child as MultiMeshInstance3D
+			if String(mmi.get_meta("kind", "")).begins_with("tree"):
+				mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if near else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+func _unload_chunk(key: String) -> void:
+	var root := _loaded.get(key) as Node3D
+	_loaded.erase(key)
+	if root == null:
+		return
+	# MMIs — в пул на переиспользование; тело коллизии освобождается с корнем.
+	for child in root.get_children():
+		if child is MultiMeshInstance3D:
+			var mmi := child as MultiMeshInstance3D
+			mmi.get_parent().remove_child(mmi)
+			mmi.multimesh = null
+			if _mmi_pool.size() < POOL_MAX:
+				_mmi_pool.append(mmi)
+			else:
+				mmi.free()
+	root.queue_free()
+	# Отложенная миссия подготовки для выгруженного чанка не нужна.
+	_prepped.erase(key)
+
+
+func _submit_prep(key: String) -> void:
+	_inflight[key] = true
+	var err := WorkerThreadPool.add_task(Callable(self, "_prep_chunk_data").bind(key), Callable(self, "_on_chunk_prepped").bind(key))
+	if err != OK:
+		_prepped[key] = _prep_chunk_data(key)
+		_inflight.erase(key)
+
+
+func _on_chunk_prepped(result: Dictionary, key: String) -> void:
+	_prepped[key] = result
+	_inflight.erase(key)
+
+
+## ТЯЖЁЛАЯ подготовка (воркер-поток): мировые трансформы в локальные +
+## MultiMesh-буферы частей деревьев. Только чтение общих данных.
+func _prep_chunk_data(key: String) -> Dictionary:
+	var out := {"mmis": [], "col": []}
+	var center := _chunk_center(key)
+	if _chunk_tf.has(key):
+		var by_kind: Dictionary = _chunk_tf[key]
+		for kind in by_kind.keys():
+			var def: Dictionary = _scatter_defs.get(kind, {})
+			if def.is_empty():
+				continue
+			var local := PackedTransform3D()
+			for t in by_kind[kind]:
+				var lt: Transform3D = t
+				lt.origin -= center
+				local.append(lt)
+			out["mmis"].append({"kind": String(kind), "mesh": def["mesh"], "mat": def["mat"], "tf": local})
+	if _chunk_trees.has(key):
+		var entry: Dictionary = _chunk_trees[key]
+		for type_key in entry.keys():
+			var items: Array = entry[type_key]
+			_prep_tree_part(out, items, type_key, "tree_full", center, 1.0)
+			_prep_tree_part(out, items, type_key, "tree_imp", center, 0.0)
+	if _chunk_tree_col.has(key):
+		out["col"] = (_chunk_tree_col[key] as Array).duplicate()
+	return out
+
+
+## imp_scale==0 -> импосторы: те же предметы, но последовательная дешёвая
+## геометрия (конусы/кроны), масштаб от высоты дерева.
+func _prep_tree_part(out: Dictionary, items: Array, type_key: String, kind: String, center: Vector3, imp_scale: float) -> void:
+	var parts: Array = []  # {mesh, mat, tf}
+	if kind == "tree_imp":
+		if type_key == "birch":
+			parts = [
+				{"mesh": _fb["birch_trunk"], "mat": _fb["birch_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 1.7, 0))},
+				{"mesh": _fb["birch_crown1"], "mat": _fb["birch_leaf"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 3.9, 0))},
+				{"mesh": _fb["birch_crown2"], "mat": _fb["birch_leaf"], "tf": Transform3D(Basis.IDENTITY, Vector3(0.3, 5.0, 0.2))},
+			]
+		else:
+			parts = [
+				{"mesh": _fb["trunk_mesh"], "mat": _fb["trunk_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 1.4, 0))},
+				{"mesh": _fb["cone1"], "mat": _fb["foliage_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 3.6, 0))},
+				{"mesh": _fb["cone2"], "mat": _fb["foliage_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 5.2, 0))},
+			]
+	else:
+		if type_key == "fb":
+			parts = [
+				{"mesh": _fb["trunk_mesh"], "mat": _fb["trunk_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 1.4, 0))},
+				{"mesh": _fb["cone1"], "mat": _fb["foliage_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 3.6, 0))},
+				{"mesh": _fb["cone2"], "mat": _fb["foliage_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 5.2, 0))},
+			]
+		elif type_key == "birch":
+			parts = [
+				{"mesh": _fb["birch_trunk"], "mat": _fb["birch_mat"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 1.7, 0))},
+				{"mesh": _fb["birch_crown1"], "mat": _fb["birch_leaf"], "tf": Transform3D(Basis.IDENTITY, Vector3(0, 3.9, 0))},
+				{"mesh": _fb["birch_crown2"], "mat": _fb["birch_leaf"], "tf": Transform3D(Basis.IDENTITY, Vector3(0.3, 5.0, 0.2))},
+			]
+		else:
+			var ps: Dictionary = _tree_part_sets[int(type_key)]
+			for part in ps["parts"]:
+				parts.append({"mesh": part["mesh"], "mat": null, "tf": part["transform"]})
+	for part in parts:
+		var local := PackedTransform3D()
+		for item in items:
+			var it: Dictionary = item
+			var sc: float = float(it["s"]) if imp_scale > 0.5 else float(it["h"]) / 6.5
+			var base := Transform3D(Basis(Vector3.UP, float(it["rot"])).scaled(Vector3.ONE * sc), (it["pos"] as Vector3) - center)
+			local.append(base * (part["tf"] as Transform3D))
+		out["mmis"].append({"kind": kind, "mesh": part["mesh"], "mat": part.get("mat"), "tf": local})
+
+
+## Создание узлов чанка (главный поток, бюджетом выше): MMIs из пула.
+func _create_chunk(key: String, prep: Dictionary) -> void:
+	if _loaded.has(key):
+		return
+	var center := _chunk_center(key)
+	var root := Node3D.new()
+	root.name = "Chunk_" + key
+	root.position = center
+	root.set_meta("near", false)
+	add_child(root)
+	var specs: Array = prep.get("mmis", [])
+	for spec_v in specs:
+		var spec: Dictionary = spec_v
+		var tf_list: PackedTransform3D = spec["tf"]
+		if tf_list.is_empty():
+			continue
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = spec["mesh"]
+		mm.instance_count = tf_list.size()
+		for i in tf_list.size():
+			mm.set_instance_transform(i, tf_list[i])
+		var mmi: MultiMeshInstance3D
+		if not _mmi_pool.is_empty():
+			mmi = _mmi_pool.pop_back()
+		else:
+			mmi = MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		var mat: Material = spec.get("mat")
 		mmi.material_override = mat
-	var parts: PackedStringArray = chunk_key.split(",")
-	var cx := REF_MIN.x + (float(parts[0]) + 0.5) * CHUNK
-	var cz := REF_MIN.y + (float(parts[1]) + 0.5) * CHUNK
-	var center := Vector3(cx, 4.0, cz)
-	mmi.custom_aabb = AABB(center - Vector3(CHUNK * 0.75, 2.0, CHUNK * 0.75), Vector3(CHUNK * 1.5, 10.0, CHUNK * 1.5))
-	add_child(mmi)
-
-
-func _add_multimesh_part(items: Array, mesh: Mesh, mat: Material, local_offset: Vector3, chunk_key: String) -> void:
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = mesh
-	mm.instance_count = items.size()
-	for i in items.size():
-		var item: Dictionary = items[i]
-		var p: Vector3 = item["pos"]
-		var s: float = item["s"]
-		var rot: float = item["rot"]
-		var base := Transform3D(Basis(Vector3.UP, rot).scaled(Vector3.ONE * s), p)
-		var t := base * Transform3D(Basis.IDENTITY, local_offset)
-		mm.set_instance_transform(i, t)
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	mmi.material_override = mat
-	var parts: PackedStringArray = chunk_key.split(",")
-	var cx := REF_MIN.x + (float(parts[0]) + 0.5) * CHUNK
-	var cz := REF_MIN.y + (float(parts[1]) + 0.5) * CHUNK
-	var center := Vector3(cx, 4.0, cz)
-	mmi.custom_aabb = AABB(center - Vector3(CHUNK * 0.75, 2.0, CHUNK * 0.75), Vector3(CHUNK * 1.5, 10.0, CHUNK * 1.5))
-	add_child(mmi)
+		mmi.set_meta("kind", String(spec["kind"]))
+		mmi.custom_aabb = AABB(Vector3(-CHUNK * 0.85, -2.0, -CHUNK * 0.85), Vector3(CHUNK * 1.7, 16.0, CHUNK * 1.7))
+		if String(spec["kind"]) == "grass":
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_apply_vis_range(mmi)
+		root.add_child(mmi)
+	var col_items: Array = prep.get("col", [])
+	if not col_items.is_empty():
+		var body := StaticBody3D.new()
+		body.name = "Trees_" + key
+		body.collision_layer = 0
+		body.collision_mask = 0
+		for item_v in col_items:
+			var item: Dictionary = item_v
+			var cs := CollisionShape3D.new()
+			var cyl := CylinderShape3D.new()
+			var sc2: float = minf(float(item["s"]), 2.0)
+			cyl.radius = 0.32 * sc2
+			cyl.height = 3.0 * sc2
+			cs.shape = cyl
+			cs.position = (item["pos"] as Vector3) - center + Vector3(0, 1.5 * sc2, 0)
+			body.add_child(cs)
+		root.add_child(body)
+	_loaded[key] = root
+	# Сразу выставим near-состояние по фокусу, если он уже известен.
+	if _has_focus:
+		var d := Vector2(center.x - _focus.x, center.z - _focus.z).length()
+		_set_chunk_near(key, d < 70.0)
+		if d > float(DECOR_R.get(_quality, 160.0)) * 1.6:
+			_set_chunk_near(key, false)
 
 
 # ------------------------------------------------------------------ трава
@@ -453,6 +735,7 @@ void fragment() {
 		std.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mat = std
 	var mesh := _make_cross_mesh()
+	_scatter_defs["grass"] = {"mesh": mesh, "mat": mat}
 
 	# Плотность пучков на м² зависит от чанка: у лагеря/деревни густо, вдали редко.
 	var x0 := REF_MIN.x
@@ -486,19 +769,14 @@ void fragment() {
 				var pos := TerrainMath.ground_pos(x, z, -0.03)
 				transforms.append(Transform3D(basis, pos))
 			if not transforms.is_empty():
-				var mm := MultiMesh.new()
-				mm.transform_format = MultiMesh.TRANSFORM_3D
-				mm.mesh = mesh
-				mm.instance_count = transforms.size()
-				for i in transforms.size():
-					mm.set_instance_transform(i, transforms[i])
-				var mmi := MultiMeshInstance3D.new()
-				mmi.multimesh = mm
-				mmi.material_override = mat
-				mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				var center := Vector3((x0 + x1) * 0.5, 1.0, (z0 + z1) * 0.5)
-				mmi.custom_aabb = AABB(center - Vector3(CHUNK, 1.0, CHUNK), Vector3(CHUNK * 2.0, 4.0, CHUNK * 2.0))
-				add_child(mmi)
+				# Узлы создаёт менеджер чанков из этих данных (этап 2).
+				var gkey := _chunk_key((x0 + x1) * 0.5, (z0 + z1) * 0.5)
+				if not _chunk_tf.has(gkey):
+					_chunk_tf[gkey] = {}
+				if not _chunk_tf[gkey].has("grass"):
+					_chunk_tf[gkey]["grass"] = []
+				for t in transforms:
+					_chunk_tf[gkey]["grass"].append(t)
 			z0 += CHUNK
 		x0 += CHUNK
 
@@ -512,7 +790,7 @@ func _build_rocks_and_bushes() -> void:
 	rock_mesh.radial_segments = 10
 	rock_mesh.rings = 6
 	var rock_mat := _std_mat(Color(0.62, 0.65, 0.68), 0.95, _tex("res://assets/textures/ground_diffuse.png"))
-	_scatter_chunked(rock_mesh, rock_mat, 260, false)
+	_scatter_chunked(rock_mesh, rock_mat, 260, false, "rock")
 
 	var bush_mesh := SphereMesh.new()
 	bush_mesh.radius = 0.55
@@ -520,7 +798,7 @@ func _build_rocks_and_bushes() -> void:
 	bush_mesh.radial_segments = 10
 	bush_mesh.rings = 6
 	var bush_mat := _std_mat(Color(0.70, 0.85, 0.65), 1.0, _tex("res://assets/textures/foliage.png"))
-	_scatter_chunked(bush_mesh, bush_mat, 150, true)
+	_scatter_chunked(bush_mesh, bush_mat, 150, true, "bush")
 
 	# Пни (блок 2) — тем же скаттером, что камни.
 	var stump_mesh := CylinderMesh.new()
@@ -529,11 +807,12 @@ func _build_rocks_and_bushes() -> void:
 	stump_mesh.height = 0.55
 	stump_mesh.radial_segments = 9
 	var stump_mat := _std_mat(Color(0.92, 0.86, 0.78), 1.0, _tex("res://assets/textures/bark.png"))
-	_scatter_chunked(stump_mesh, stump_mat, 70, false)
+	_scatter_chunked(stump_mesh, stump_mat, 70, false, "stump")
 	_build_logs()
 
 
-func _scatter_chunked(mesh: Mesh, mat: Material, count: int, is_bush: bool) -> void:
+func _scatter_chunked(mesh: Mesh, mat: Material, count: int, is_bush: bool, kind: String) -> void:
+	_scatter_defs[kind] = {"mesh": mesh, "mat": mat}
 	var by_chunk := {}
 	var tries := 0
 	var placed_count := 0
@@ -570,22 +849,13 @@ func _scatter_chunked(mesh: Mesh, mat: Material, count: int, is_bush: bool) -> v
 		by_chunk[key].append(Transform3D(basis, pos))
 		placed_count += 1
 	for key in by_chunk.keys():
-		var transforms: Array = by_chunk[key]
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = mesh
-		mm.instance_count = transforms.size()
-		for idx in transforms.size():
-			mm.set_instance_transform(idx, transforms[idx])
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.material_override = mat
-		var parts: PackedStringArray = key.split(",")
-		var cx := REF_MIN.x + (float(parts[0]) + 0.5) * CHUNK
-		var cz := REF_MIN.y + (float(parts[1]) + 0.5) * CHUNK
-		var center := Vector3(cx, 2.0, cz)
-		mmi.custom_aabb = AABB(center - Vector3(CHUNK, 3.0, CHUNK), Vector3(CHUNK * 2.0, 10.0, CHUNK * 2.0))
-		add_child(mmi)
+		# Узлы создаёт менеджер чанков из этих данных (этап 2).
+		if not _chunk_tf.has(key):
+			_chunk_tf[key] = {}
+		if not _chunk_tf[key].has(kind):
+			_chunk_tf[key][kind] = []
+		for t in by_chunk[key]:
+			_chunk_tf[key][kind].append(t)
 
 
 ## Валежник: лежащие стволы по лесу (блок 2; без коллизии — редкие).
@@ -596,6 +866,7 @@ func _build_logs() -> void:
 	log_mesh.height = 2.8
 	log_mesh.radial_segments = 8
 	var log_mat := _std_mat(Color(0.90, 0.83, 0.72), 1.0, _tex("res://assets/textures/bark.png"))
+	_scatter_defs["log"] = {"mesh": log_mesh, "mat": log_mat}
 	var placed := 0
 	var tries := 0
 	while placed < 26 and tries < 400:
@@ -610,11 +881,14 @@ func _build_logs() -> void:
 			continue
 		if TerrainMath.path_distance(x, z) < 3.0:
 			continue
-		var mi := _mi(log_mesh, log_mat)
-		mi.position = TerrainMath.ground_pos(x, z, 0.16)
-		mi.rotation = Vector3(0, _rng.randf_range(0.0, TAU), PI * 0.5)
-		mi.scale = Vector3.ONE * _rng.randf_range(0.8, 1.5)
-		add_child(mi)
+		var sc := _rng.randf_range(0.8, 1.5)
+		var basis := Basis.from_euler(Vector3(0, _rng.randf_range(0.0, TAU), PI * 0.5)).scaled(Vector3.ONE * sc)
+		var lkey := _chunk_key(x, z)
+		if not _chunk_tf.has(lkey):
+			_chunk_tf[lkey] = {}
+		if not _chunk_tf[lkey].has("log"):
+			_chunk_tf[lkey]["log"] = []
+		_chunk_tf[lkey]["log"].append(Transform3D(basis, TerrainMath.ground_pos(x, z, 0.16)))
 		placed += 1
 
 

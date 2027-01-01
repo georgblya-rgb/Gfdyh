@@ -554,6 +554,12 @@ func _process(delta: float) -> void:
 
 	_tick_fps(delta)
 
+	# Чанки (этап 2): фокус/направление взгляда — менеджер сам решит, что грузить.
+	if _world_builder != null and _player != null and _player.camera != null:
+		var vd := -_player.camera.global_transform.basis.z
+		var aiming_now := _weapon != null and _weapon.get("aiming") == true
+		_world_builder.set_focus(_player.global_position, vd, aiming_now)
+
 	var driving := _car != null and _car.driving
 	var want_fire := false
 	if _state == UiState.PLAYING and _screenshot_path == "":
@@ -903,7 +909,8 @@ func _apply_quality(initial: bool) -> void:
 		_player.camera.far = float(FAR_BY_LEVEL.get(_quality_level, 800.0))
 	if _sun != null:
 		_sun.shadow_enabled = _quality_level != "low"
-
+	if _world_builder != null:
+		_world_builder.set_quality_ranges(_quality_level)
 
 func _quality_label() -> String:
 	var lvl_name: String = QUALITY_NAMES.get(_quality_level, "Высокое")

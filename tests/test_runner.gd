@@ -299,6 +299,12 @@ func _run_tests() -> void:
 	check(player != null, "main: игрок создан")
 	check(animals.size() == 26, "спавнер: 26 животных в стартовом спавне (есть %d)" % animals.size())
 	check(player != null and (player as Node).is_inside_tree(), "main: игрок в дереве сцены")
+	var wb = main.get("_world_builder")
+	check(wb != null and wb.has_method("chunk_counts"), "чанки: менеджер доступен")
+	if wb != null:
+		var cc: Dictionary = wb.call("chunk_counts")
+		check(int(cc.get("total", 0)) > 100, "чанки: карта разбита (%d чанков)" % int(cc.get("total", 0)))
+		check(int(cc.get("loaded", 0)) > 0, "чанки: стартовые прогружены за меню (%d)" % int(cc.get("loaded", 0)))
 	print("-- main: старт игры --")
 	main.call("_start_game")
 	check(not bool(player.get("frozen")), "main: _start_game разморозил игрока")

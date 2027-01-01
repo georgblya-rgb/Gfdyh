@@ -22,6 +22,7 @@ var _player: Node3D
 var _home := Vector3.ZERO
 var _target := Vector3.ZERO
 var _state_time: float = 0.0
+var _far_t: float = 0.0 ## этап 2: троттлинг чувств дальних животных
 var _state_duration: float = 3.0
 var _walk_phase: float = 0.0
 var _flash_time: float = 0.0
@@ -203,7 +204,15 @@ func _physics_process(delta: float) -> void:
 	var threat_pos := _threat_pos if _threat_time > 0.0 else player_pos
 
 	# Чувства -> подозрение -> тревога -> бегство/атака.
-	_sense_update(player_pos, to_player, dist, delta)
+	var far_calm := dist > 85.0 and state != State.ALERT and state != State.FLEE and state != State.ATTACK
+	if far_calm:
+		_far_t += delta
+		if _far_t >= 0.4:
+			_far_t = 0.0
+			_sense_update(player_pos, to_player, dist, 0.4)
+	else:
+		_far_t = 0.0
+		_sense_update(player_pos, to_player, dist, delta)
 	if state != State.ALERT and state != State.FLEE and state != State.ATTACK:
 		if _suspicion >= 1.0:
 			_threat_pos = player_pos
