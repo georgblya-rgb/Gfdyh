@@ -396,6 +396,7 @@ jobs:
           s = re.sub(r"version/code=\d+", "version/code=" + run, s, count=1)
           s = re.sub(r'version/name="[^"]*"', 'version/name="0.2.0.' + run + '"', s, count=1)
           open(p, "w", encoding="utf-8").write(s)
+          echo "FEATURE_FLAGS_INPUT=[$FEATURE_FLAGS_INPUT]"
           # Dispatch-вход: "animal_models=false pbr=false" -> features.cfg.
           flags = os.environ.get("FEATURE_FLAGS_INPUT", "").strip()
           if flags:
@@ -448,7 +449,7 @@ jobs:
           [ -x "$EMU" ] || EMU="$(command -v emulator || true)"
           echo "emulator binary: $EMU"
           "$EMU" -version 2>&1 | head -n 2 || true
-          nohup "$EMU" -avd test -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot > emulator.log 2>&1 &
+          nohup "$EMU" -avd test -no-window -gpu swiftshader_indirect -no-boot-anim -no-snapshot > emulator.log 2>&1 &
           sleep 20
           if ! pgrep -f qemu-system >/dev/null; then
             echo "::error::emulator (qemu) died at start; log tail:"
@@ -513,6 +514,8 @@ jobs:
             echo "::warning::boot.log empty/missing - falling back to logcat BOOT lines"
           fi
           if [ -f logcat.txt ]; then
+            echo "== tombstone/backtrace around crash:"
+            grep -E "signal 11|SIGSEGV|backtrace:|#[0-9]+ pc |tombstone" logcat.txt | head -n 18 | while IFS= read -r l; do echo "::error::tb: $l"; done
             echo "== logcat BOOT lines:"
             grep "BOOT:" logcat.txt | head -n 20 || true
             grep "BOOT:" logcat.txt | head -n 12 | while IFS= read -r l; do echo "::error::bootlog: $l"; done
@@ -628,7 +631,7 @@ jobs:
           s = re.sub(r'rendering_method\.mobile="[^"]*"', 'rendering_method.mobile="gl_compatibility"', s, count=1)
           open(p, "w", encoding="utf-8").write(s)
           # Всё тяжёлое этапа 3 выключено, животные - заглушки.
-          keys = ["pbr","terrain_noise","glow","volumetric","light_shafts","ambient_particles","blood_burst","color_moods","animal_models"]
+          keys = ["pbr","terrain_noise","glow","volumetric","light_shafts","ambient_particles","blood_burst","color_moods","animal_models","audio"]
           open("features.cfg", "w", encoding="utf-8").write("[features]\n" + "\n".join(k + "=false" for k in keys) + "\n")
           run = os.environ.get("GITHUB_RUN_NUMBER", "0")
           p = "export_presets.cfg"; s = open(p, encoding="utf-8").read()

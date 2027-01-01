@@ -15,12 +15,13 @@ static var ambient_particles: bool = true
 static var blood_burst: bool = true
 static var color_moods: bool = true
 static var animal_models: bool = true
+static var audio: bool = true
 static var safe_mode: bool = false
 
 const _BOOT_LOG := "user://boot.log"
 const _BOOT_MARKER := "user://boot_marker.txt"
 const _KEYS := ["pbr", "terrain_noise", "glow", "volumetric", "light_shafts",
-	"ambient_particles", "blood_burst", "color_moods", "animal_models"]
+	"ambient_particles", "blood_burst", "color_moods", "animal_models", "audio"]
 
 
 static func apply_all() -> void:
@@ -66,7 +67,7 @@ static func apply_all() -> void:
 ## (диагностические сборки: лог должен быть виден без проводника).
 static func any_off() -> bool:
 	return not (pbr and terrain_noise and glow and volumetric and light_shafts
-		and ambient_particles and blood_burst and color_moods and animal_models)
+		and ambient_particles and blood_burst and color_moods and animal_models and audio)
 
 
 static func _set_key(k: String, v: bool) -> void:
@@ -89,6 +90,8 @@ static func _set_key(k: String, v: bool) -> void:
 			color_moods = v
 		"animal_models":
 			animal_models = v
+		"audio":
+			audio = v
 
 
 ## Старт запуска: маркер "starting" + свежий boot.log. Если процесс

@@ -222,7 +222,7 @@ func _ready() -> void:
 			_shop_ui.render_village()
 	)
 
-	Sfx.set_enabled(GameState.sound_enabled)
+	Sfx.set_enabled(GameState.sound_enabled and FeatureFlags.audio)
 	_hud.set_sound_label("Звук: вкл" if GameState.sound_enabled else "Звук: выкл")
 	_apply_quality(true)
 	_hud.set_quality_label(_quality_label())
@@ -1103,7 +1103,7 @@ func _capture_mouse() -> void:
 func _toggle_sound() -> void:
 	GameState.sound_enabled = not GameState.sound_enabled
 	GameState.save()
-	Sfx.set_enabled(GameState.sound_enabled)
+	Sfx.set_enabled(GameState.sound_enabled and FeatureFlags.audio)
 	_hud.set_sound_label("Звук: вкл" if GameState.sound_enabled else "Звук: выкл")
 	_hud.toast("Звук включён" if GameState.sound_enabled else "Звук выключен")
 
@@ -1137,7 +1137,7 @@ func _reset_save() -> void:
 	_weapon.set_weapon(_load_weapon("rifle"))
 	if _village_world != null:
 		_village_world.refresh()
-	Sfx.set_enabled(GameState.sound_enabled)
+	Sfx.set_enabled(GameState.sound_enabled and FeatureFlags.audio)
 	_apply_quality(true)
 	_hud.set_sound_label("Звук: вкл" if GameState.sound_enabled else "Звук: выкл")
 	_hud.set_quality_label(_quality_label())
