@@ -428,6 +428,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --action=change || true
+          sudo chmod 666 /dev/kvm 2>/dev/null || true
           ls -l /dev/kvm || echo "no /dev/kvm - software emulation fallback"
 
       - name: Install emulator + AVD, boot it (manual, SwiftShader)
@@ -436,11 +437,16 @@ jobs:
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager "emulator" "system-images;android-34;default;x86_64" 2>&1 | tail -n 3
           echo no | avdmanager create avd -n test -k "system-images;android-34;default;x86_64" -d pixel_6 2>&1 | tail -n 3 || echo no | avdmanager create avd -n test -k "system-images;android-34;default;x86_64" 2>&1 | tail -n 3
-          nohup emulator -avd test -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot > emulator.log 2>&1 &
+          export PATH="$PATH:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools"
+          EMU="$ANDROID_HOME/emulator/emulator"
+          [ -x "$EMU" ] || EMU="$(command -v emulator || true)"
+          echo "emulator binary: $EMU"
+          "$EMU" -version 2>&1 | head -n 2 || true
+          nohup "$EMU" -avd test -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot > emulator.log 2>&1 &
           sleep 20
-          if ! pgrep -f "emulator.*-avd test" >/dev/null; then
-            echo "::error::emulator process died at start; log tail:"
-            tail -n 30 emulator.log || true
+          if ! pgrep -f qemu-system >/dev/null; then
+            echo "::error::emulator (qemu) died at start; log tail:"
+            tail -n 8 emulator.log 2>/dev/null | while IFS= read -r l; do echo "::error::emu: $l"; done
             exit 1
           fi
           adb wait-for-device &
@@ -449,9 +455,9 @@ jobs:
           kill $WAITPID 2>/dev/null || true
           B=""
           for i in $(seq 1 110); do
-            if ! pgrep -f "emulator.*-avd test" >/dev/null; then
+            if ! pgrep -f qemu-system >/dev/null; then
               echo "::error::emulator died during boot at try $i; log tail:"
-              tail -n 30 emulator.log || true
+              tail -n 8 emulator.log 2>/dev/null | while IFS= read -r l; do echo "::error::emu: $l"; done
               exit 1
             fi
             B=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
