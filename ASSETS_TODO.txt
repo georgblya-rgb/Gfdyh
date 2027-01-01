@@ -49,3 +49,17 @@ Quaternius; CC0 проверен по LICENSE репозитория). Код п
     файлов в assets/textures/ (ground_diffuse.png — бесшовная 2K и т.д.).
   - Записанные звуки выстрелов в assets/audio/ + замена синтеза в sfx.gd
     (сейчас звук полностью процедурный, файлов не требует).
+
+ДОПОЛНЕНИЕ (этап 2, блок 4 — повторный поиск 2027-01-01):
+  - GitHub search: CC0-ригнутых .glb нужных видов (deer/boar/bear/rabbit)
+    с анимациями НЕ НАЙДЕНО. Vuena/free-low-poly-animals-cc0 — снова только
+    cat/fox/owl. mpark070/blender-render-farm — husky/wolf. Procedural-
+    Animal-Studio (MIT) — код-генератор без готовых .glb в репозитории.
+  ТОЧНЫЕ ССЫЛКИ ДЛЯ РУЧНОЙ ЗАГРУЗКИ (песочница не ходит на эти хосты):
+    1) Quaternius "Ultimate Animal Pack" (CC0): https://quaternius.com/packs/ultimateanimalpack.html
+       Скачать ZIP, внутри выбрать deer / pig(boar) / bear / rabbit .glb
+       с анимациями, положить в assets/models/animals/ с именами выше.
+    2) Тот же пак на itch.io (поиск "Quaternius Ultimate Animal Pack").
+    3) OpenGameArt, поиск "deer rigged": https://opengameart.org/art-search-advanced?keys=deer+rigged
+       (проверять лицензию КАЖДОГО файла: нужна CC0 или CC-BY).
+  После загрузки: НЕ запускать чужие скрипты из пака; только .glb/.png.
