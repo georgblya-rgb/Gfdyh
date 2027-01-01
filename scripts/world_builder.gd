@@ -84,6 +84,18 @@ func _tex(path: String) -> Texture2D:
 	return null
 
 
+## Этап 3 (2.2): PBR-карты (normal/roughness) к материалу, если файлы есть.
+func _apply_pbr(m: StandardMaterial3D, base: String, normal_scale: float = 0.7) -> void:
+	var ntex := _tex("res://assets/textures/%s_normal.png" % base)
+	if ntex != null:
+		m.normal_enabled = true
+		m.normal_texture = ntex
+		m.normal_scale = normal_scale
+	var rtex := _tex("res://assets/textures/%s_rough.png" % base)
+	if rtex != null:
+		m.roughness_texture = rtex
+
+
 func _std_mat(color: Color, rough: float = 1.0, tex: Texture2D = null, metallic: float = 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	if tex != null:
@@ -168,6 +180,9 @@ func _build_terrain() -> void:
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 
 	var ground_mat := _std_mat(Color.WHITE, 1.0, _tex("res://assets/textures/ground_diffuse.png"))
+	_apply_pbr(ground_mat, "ground", 0.55)
+	ground_mat.uv1_triplanar = true
+	ground_mat.uv1_world_triplanar = true
 	ground_mat.vertex_color_use_as_albedo = true
 	ground_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 
@@ -307,6 +322,7 @@ func _build_trees() -> void:
 	cone2.radial_segments = 8
 	cone2.rings = 1
 	var trunk_mat := _std_mat(Color(0.95, 0.90, 0.85), 1.0, _tex("res://assets/textures/bark.png"))
+	_apply_pbr(trunk_mat, "bark", 0.8)
 	var foliage_mat := _std_mat(Color(0.85, 0.95, 0.80), 1.0, _tex("res://assets/textures/foliage.png"))
 	# Берёза (4-й вид деревьев, блок 2): белый ствол + две кроны.
 	var birch_trunk := CylinderMesh.new()
@@ -829,7 +845,10 @@ func _build_rocks_and_bushes() -> void:
 	rock_mesh.height = 1.0
 	rock_mesh.radial_segments = 10
 	rock_mesh.rings = 6
-	var rock_mat := _std_mat(Color(0.62, 0.65, 0.68), 0.95, _tex("res://assets/textures/ground_diffuse.png"))
+	var rock_mat := _std_mat(Color(0.90, 0.92, 0.95), 0.95, _tex("res://assets/textures/rock_diffuse.png"))
+	_apply_pbr(rock_mat, "rock", 0.8)
+	rock_mat.uv1_triplanar = true
+	rock_mat.uv1_world_triplanar = true
 	_scatter_chunked(rock_mesh, rock_mat, 260, false, "rock", 3)
 
 	var bush_mesh := SphereMesh.new()
@@ -973,9 +992,12 @@ func _build_camp() -> void:
 	camp.position = TerrainMath.ground_pos(TerrainMath.CAMP_CENTER.x, TerrainMath.CAMP_CENTER.y)
 	add_child(camp)
 
-	var rock_mat := _std_mat(Color(0.55, 0.57, 0.60), 0.95, _tex("res://assets/textures/ground_diffuse.png"))
-	var wood_mat := _std_mat(Color(0.95, 0.90, 0.85), 1.0, _tex("res://assets/textures/wood.png"))
+	var rock_mat := _std_mat(Color(0.90, 0.92, 0.95), 0.95, _tex("res://assets/textures/rock_diffuse.png"))
+	_apply_pbr(rock_mat, "rock", 0.8)
+	var wood_mat := _std_mat(Color(0.95, 0.90, 0.85), 0.8, _tex("res://assets/textures/wood.png"))
+	_apply_pbr(wood_mat, "wood", 0.5)
 	var bark_mat := _std_mat(Color(0.95, 0.90, 0.85), 1.0, _tex("res://assets/textures/bark.png"))
+	_apply_pbr(bark_mat, "bark", 0.8)
 
 	# Костёр: кольцо камней, поленья, тлеющие угли.
 	var fire_pos := Vector3(0.8, 0, 0.5)

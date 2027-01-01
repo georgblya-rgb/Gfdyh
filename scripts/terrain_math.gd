@@ -66,7 +66,34 @@ static func height_at(x: float, z: float) -> float:
 	if z > -62.0 and z < 38.0:
 		var pd: float = absf(x - path_x(z))
 		flat = maxf(flat, (1.0 - smoothstep(2.5, 7.0, pd)) * 0.8)
-	return h * (1.0 - flat)
+	# Этап 3 (2.1): мелкий детальный шум с фиксированным seed — кочки;
+	# глушится на площадках/тропинке/озере. Овраг-плавная ложбина на севере.
+	var detail: float = (_noise2(x * 0.09, z * 0.09) * 0.55 + _noise2(x * 0.33 + 40.0, z * 0.33) * 0.22) * (1.0 - lake_k)
+	var gully: float = exp(-pow((z + 85.0 - 14.0 * sin(x * 0.018 + 1.2)) / 9.0, 2.0)) * 1.1
+	h = h * (1.0 - flat) + (detail - gully) * (1.0 - flat)
+	return h
+
+
+## Детерминированный value-noise (seed зашит в хеш): одна карта на seed,
+## чистый от x,z — HeightMap и меш совпадают автоматически.
+static func _noise2(x: float, z: float) -> float:
+	var xi := floori(x)
+	var zi := floori(z)
+	var xf := x - float(xi)
+	var zf := z - float(zi)
+	var sx := xf * xf * (3.0 - 2.0 * xf)
+	var sz := zf * zf * (3.0 - 2.0 * zf)
+	var a := _hash2(xi, zi)
+	var b := _hash2(xi + 1, zi)
+	var c := _hash2(xi, zi + 1)
+	var d := _hash2(xi + 1, zi + 1)
+	return lerpf(lerpf(a, b, sx), lerpf(c, d, sx), sz) * 2.0 - 1.0
+
+
+static func _hash2(x: int, z: int) -> float:
+	var n := x * 374761393 + z * 668265263 + 1442695041
+	n = (n ^ (n >> 13)) * 1274126177
+	return float(n & 0xFFFFFF) / float(0xFFFFFF)
 
 
 static func _flatten_factor(p: Vector2, c: Vector2, inner: float, outer: float) -> float:
