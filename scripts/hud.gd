@@ -1203,6 +1203,7 @@ func _build_menus() -> void:
 	_quality_buttons.append(quality_btn)
 	sv.add_child(row)
 	sv.add_child(_center_label(_controls_text(), 14, COL_MUTED))
+	sv.add_child(_center_label("Версия " + String(ProjectSettings.get_setting("application/config/version", "0.2.0")), 12, COL_MUTED))
 	_start_root.visible = false
 
 	# Пауза.

@@ -160,9 +160,11 @@ jobs:
               open(path, "w", encoding="utf-8").write(text)
               print(path, "patched")
           PY
-          keytool -genkeypair -v -keystore /tmp/debug.keystore -alias androiddebugkey \
-            -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android \
-            -dname "CN=Android Debug,O=Android,C=US" 2>&1 | tail -n 2
+          # Один и тот же ТЕСТОВЫЙ debug-ключ из репозитория (password "android"):
+          # подпись не меняется между сборками, APK ставится поверх старого
+          # без потери сохранения. НЕ релизный ключ.
+          cp debug.keystore /tmp/debug.keystore
+          ls -la /tmp/debug.keystore
           python3 - <<'PY'
           p = "export_presets.cfg"
           s = open(p, encoding="utf-8").read()
@@ -183,6 +185,26 @@ jobs:
               s = "\n".join(lines) + "\n"
           open(p, "w", encoding="utf-8").write(s)
           print("preset keystore patched")
+          PY
+
+      - name: Stamp version from run number
+        run: |
+          python3 - <<PY
+          import os, re
+          run = os.environ.get("GITHUB_RUN_NUMBER", "0")
+          ver = "0.2.0." + run
+          # versionCode монотонно растёт с номером сборки Actions.
+          p = "export_presets.cfg"
+          s = open(p, encoding="utf-8").read()
+          s = re.sub(r"version/code=\d+", "version/code=" + run, s, count=1)
+          s = re.sub(r'version/name="[^"]*"', 'version/name="' + ver + '"', s, count=1)
+          open(p, "w", encoding="utf-8").write(s)
+          # Номер сборки виден в стартовом меню игры (application/config/version).
+          p = "project.godot"
+          s = open(p, encoding="utf-8").read()
+          s = re.sub(r'config/version="[^"]*"', 'config/version="' + ver + '"', s, count=1)
+          open(p, "w", encoding="utf-8").write(s)
+          print("version stamped:", ver, "code", run)
           PY
 
       - name: Export Android debug APK
@@ -226,7 +248,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: builds
+          name: builds-${{ github.run_number }}
           path: |
             build/android/hunt3d-debug.apk
             build/windows/Ohota3D.exe
