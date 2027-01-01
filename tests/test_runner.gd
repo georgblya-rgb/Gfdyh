@@ -319,7 +319,8 @@ func _run_tests() -> void:
 		var d: Vector3 = tp - player.global_position
 		d.y = 0.0
 		player.set("yaw", atan2(-d.x, -d.z))
-		player.set("pitch", -0.05)
+		# Цель в грудь: глаз 1.7 м, грудь оленя ~0.9 м, дистанция 3 м -> pitch -0.26
+		player.set("pitch", -0.26)
 		player.call("look", Vector2.ZERO)
 		await get_tree().physics_frame
 		await get_tree().process_frame
