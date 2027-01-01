@@ -278,7 +278,7 @@ jobs:
           mkdir -p build/stage
           [ -f build/android/Ohota3D.apk ] && cp build/android/Ohota3D.apk build/stage/Ohota3D.apk || true
           [ -f build/windows/Ohota3D.exe ] && cp build/windows/Ohota3D.exe build/stage/Ohota3D.exe || true
-          printf '%s\n' "Ohota3D.apk  - ANDROID: install this file on the phone." "Ohota3D.exe - WINDOWS PC only, does NOT install on Android." "APK is signed with the stable test debug key; installs over the previous build." > build/stage/README.txt
+          printf '%s\n' "Ohota3D.apk  - ANDROID: install this file on the phone." "Ohota3D.exe - WINDOWS PC only, does NOT install on Android." "" "Установка С НУЛЯ (если ругается на подпись/Permission denied):" "1) Удали старую версию игры: долгое нажатие на иконку -> Удалить (или Настройки -> Приложения -> Охота 3D -> Удалить). Старые сборки были подписаны другим ключом, поверх не встанет; после удаления сейв старой версии пропадёт." "2) Разреши установку из неизвестных источников для приложения, которым открываешь APK (проводник/браузер): Настройки -> Приложения -> ... -> Установка неизвестных приложений -> Разрешить." "3) Распакуй zip полностью и открой Ohota3D.apk." "Дальше подпись постоянная: следующие сборки будут ставиться поверх без удаления." > build/stage/README.txt
           ls -la build/stage
 
       - name: Upload builds
