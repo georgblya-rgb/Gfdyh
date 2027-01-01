@@ -193,8 +193,8 @@ func _apply_rotation() -> void:
 ## при горизонтальном повороте камеры yaw (радианы). Вперёд = туда, куда
 ## смотрит камера; pitch на движение не влияет.
 static func stick_to_world(stick: Vector2, yaw_rad: float) -> Vector2:
-	var fwd := Vector2(-sinf(yaw_rad), -cosf(yaw_rad))
-	var right := Vector2(cosf(yaw_rad), -sinf(yaw_rad))
+	var fwd := Vector2(-sin(yaw_rad), -cos(yaw_rad))
+	var right := Vector2(cos(yaw_rad), -sin(yaw_rad))
 	return right * stick.x + fwd * stick.y
 
 

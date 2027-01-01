@@ -153,7 +153,7 @@ func _stage1_checks(main: Node) -> void:
 	# Мультитач: обзор, огонь+обзор тем же пальцем, общий сброс.
 	var look_sum := [0.0]
 	hud.connect("look_delta", func(d: Vector2) -> void: look_sum[0] += d.x)
-	var vp := hud.get_viewport().get_visible_rect().size
+	var vp: Vector2 = hud.get_viewport().get_visible_rect().size
 	var tp := InputEventScreenTouch.new()
 	tp.pressed = true
 	tp.index = 7
