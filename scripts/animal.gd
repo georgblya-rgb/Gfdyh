@@ -39,7 +39,26 @@ var _charge_dir := Vector3.ZERO
 var _charge_hit_done: bool = false
 var _blood_acc: float = 0.0
 var _prev_pos := Vector3.ZERO
-var golden: bool = false ## редкий золотой зверь (ставит main до setup)
+var golden: bool = false
+var harvested: bool = false ## туша разделана игроком (этап 2)
+var giant: bool = false      ## особо крупный зверь (этап 2, финал квестов)
+
+
+## Особо крупный зверь (этап 2): больше, крепче, мяса в разы больше.
+func apply_giant() -> void:
+	giant = true
+	scale = Vector3.ONE * 2.2
+	health = data.health * 8
+
+
+## Сколько мяса даст разделка этой туши.
+func meat_total() -> int:
+	var n := data.meat_amount
+	if golden:
+		n *= 2
+	if giant:
+		n *= 4
+	return n ## редкий золотой зверь (ставит main до setup)
 var _ear_flick_at: float = 2.0
 var _ear_flick_time: float = 0.0
 var _photo_hold: bool = false
@@ -183,9 +202,14 @@ func _physics_process(delta: float) -> void:
 		if _rig != null:
 			if not _external:
 				_rig.rotation.z = lerpf(_rig.rotation.z, 1.25, minf(1.0, delta * 4.0))
-			if _dead_time > 2.2:
+			if harvested or _dead_time > 148.0:
 				_rig.position.y -= delta * 0.5
-		if _dead_time > 3.4:
+		# Туша лежит до разделки (этап 2): разделанную убираем сразу,
+		# неразделанную — через 150 с (main следит за списком туш).
+		if harvested:
+			if _dead_time > 0.9:
+				queue_free()
+		elif _dead_time > 150.0:
 			queue_free()
 		return
 	if _photo_hold:
@@ -351,7 +375,9 @@ func take_damage(amount: int, zone: String = "body") -> bool:
 		_dead_time = 0.0
 		velocity = Vector3.ZERO
 		_play_state_animation()
-		var added := GameState.add_item("meat", data.meat_amount * (2 if golden else 1))
+		# Мясо теперь добывается РАЗДЕЛКОЙ туши игроком (этап 2, main) —
+		# здесь только помечаем тушу готовой.
+		var added := 0
 		if _voice != null and Sfx.enabled:
 			_voice.stream = Sfx.kill_stream
 			_voice.pitch_scale = randf_range(0.95, 1.05)

@@ -71,6 +71,11 @@ var _frame_ms: Array[float] = []
 var _perf_t: float = 0.0
 var _fly_path: Array[Vector2] = []
 var _world_builder: WorldBuilder
+## --- этап 2 блок 3: разделка туш
+var _carcasses: Array = []
+var _harvest_target = null
+var _harvest_t: float = 0.0
+var _harvest_from := Vector3.ZERO
 var _screenshot_preset: String = ""
 var _animal_cache: Dictionary = {}
 var _offline_report: String = ""
@@ -273,6 +278,7 @@ func _setup_input() -> void:
 	_add_key("bigmap", KEY_N)
 	_add_key("headlights", KEY_L)
 	_add_key("perf_overlay", KEY_F6)
+	_add_key("harvest", KEY_E)
 
 
 func _input(event: InputEvent) -> void:
@@ -598,6 +604,11 @@ func _process(delta: float) -> void:
 			_update_tutorial(delta)
 		else:
 			_hud.set_hint(_current_hint())
+	_update_harvest(delta)
+	# Вес рюкзака влияет на скорость пешком (этап 2).
+	if _player != null:
+		_player.load_mult = GameState.load_speed_mult()
+		_player.allow_sprint = GameState.carried_weight() <= GameState.CARRY_MAX_KG
 		_update_minimap()
 
 
@@ -854,6 +865,9 @@ func _reset_save() -> void:
 	if _dog != null:
 		_dog.queue_free()
 		_dog = null
+	_carcasses.clear()
+	_harvest_target = null
+	_harvest_t = 0.0
 	if _car != null:
 		_car.driving = false
 		_car.speed = 0.0
@@ -1001,9 +1015,89 @@ func _on_player_footstep(sprint: bool) -> void:
 ## Смерть в машине: сначала выходим из машины (respawn внутри Player
 ## телепортирует в лагерь уже после сигнала died), иначе машина
 ## продолжит держать игрока у себя каждый physics-кадр.
+## Вышел из машины (в т.ч. смертью): груз возвращается на себя, остаток — в багажнике.
+func _after_car_exit() -> void:
+	var left := GameState.unload_car_trunk()
+	if left > 0:
+		_hud.toast("Рюкзак полон: %d предм. осталось в багажнике" % left, 2.5)
+
+
+## Ближайшая туша в радиусе разделки (3.5 м) или null.
+func _nearest_carcass() -> Animal:
+	var best: Animal = null
+	var best_d := 3.5
+	for c in _carcasses:
+		var a := c as Animal
+		if not is_instance_valid(a) or a.harvested:
+			continue
+		var d := _dist_xz(_player.global_position, a.global_position)
+		if d < best_d:
+			best_d = d
+			best = a
+	return best
+
+
+## Завершить разделку: мясо в рюкзак по вместимости, туша убирается.
+func _complete_harvest(animal: Animal) -> void:
+	if animal == null or not is_instance_valid(animal) or animal.harvested:
+		return
+	var total := animal.meat_total()
+	var added := GameState.add_item("meat", total)
+	animal.harvested = true
+	_carcasses.erase(animal)
+	_tut_got_meat = true
+	if added > 0:
+		_hud.toast("Разделано: мяса +%d (рюкзак %.0f кг)" % [added, GameState.carried_weight()], 2.5)
+	else:
+		_hud.toast("Рюкзак полон — мясо потеряно. Продайте что-нибудь или сходите к машине", 3.0)
+	if animal.giant:
+		GameState.stats["giant_killed"] = 1
+		GameState.save()
+		_check_quests()
+
+
+func _update_harvest(delta: float) -> void:
+	if _state != UiState.PLAYING or (_car != null and _car.driving):
+		_harvest_t = 0.0
+		_harvest_target = null
+		_hud.set_harvest_visible(false)
+		return
+	var target := _nearest_carcass()
+	_hud.set_harvest_visible(target != null)
+	if target == null:
+		_harvest_t = 0.0
+		_harvest_target = null
+		return
+	if _harvest_target != target:
+		_harvest_target = target
+		_harvest_t = 0.0
+		_harvest_from = _player.global_position
+	if Input.is_action_pressed("harvest"):
+		if _player.global_position.distance_to(_harvest_from) > 0.8:
+			_harvest_t = 0.0
+			_harvest_from = _player.global_position
+		_harvest_t += delta
+		_hud.set_hint("Разделка туши… %d%% (не двигайтесь)" % int(100.0 * _harvest_t / 2.5))
+		if _harvest_t >= 2.5:
+			_complete_harvest(target)
+			_harvest_t = 0.0
+			_harvest_target = null
+	elif _harvest_t > 0.0:
+		_harvest_t = 0.0
+	else:
+		_hud.set_hint("Удерживайте E — разделать тушу (%s)" % target.data.display_name)
+
+
+## Проверка цепочки заданий старосты (этап 2): advance при выполнении.
+## Реализация — вместе с квестами; пока только проверка гигантского зверя выше.
+func _check_quests() -> void:
+	pass
+
+
 func _on_player_died() -> void:
 	if _car != null and _car.driving:
 		_car.exit_to_player()
+		_after_car_exit()
 		_weapon.visible = true
 
 
@@ -1095,10 +1189,13 @@ func _find_spawn_pos() -> Vector3:
 
 
 func _on_animal_died(animal: Animal, meat_added: int) -> void:
-	if meat_added > 0:
-		_hud.toast("Добыто: %s, мяса +%d" % [animal.data.display_name, meat_added])
+	# Этап 2: мясо — разделкой. Туша остаётся на месте до E/кнопки.
+	_carcasses.append(animal)
+	if animal.giant:
+		_hud.toast("ОСОБО КРУПНЫЙ ЗВЕРЬ!
+Подойдите и разделайте тушу (E)", 5.0)
 	else:
-		_hud.toast("Склад полон — мясо не сохранено")
+		_hud.toast("%s добыт! Подойдите к туше и удерживайте E — разделать" % animal.data.display_name, 3.5)
 	# Блок 4: журнал охоты, опыт охотника, трофеи золотых зверей.
 	GameState.record_kill(animal.data.key, animal.golden)
 	var xp_gain := animal.data.meat_amount * 2 + 4
@@ -1111,7 +1208,7 @@ func _on_animal_died(animal: Animal, meat_added: int) -> void:
 	_animals.erase(animal)
 	if _hero_deer == animal:
 		_hero_deer = null
-	_tut_got_meat = true
+
 
 
 func _hero_animal() -> Animal:
@@ -1203,11 +1300,14 @@ func _toggle_car() -> void:
 		return
 	if _car.driving:
 		_car.exit_to_player()
+		_after_car_exit()
 		_player.global_position = _car.find_exit_position(_player.global_position)
 		_player.velocity = Vector3.ZERO
 		_weapon.visible = true
 	elif GameState.has_car and _car.is_player_near(5.0):
+		GameState.load_car_trunk()
 		_car.enter()
+		_hud.toast("Груз в багажнике машины", 1.8)
 		_weapon.visible = false
 	elif not GameState.has_car:
 		_hud.toast("Внедорожник — в магазине (B), 2400$")

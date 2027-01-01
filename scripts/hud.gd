@@ -74,6 +74,7 @@ var _minimap: Minimap
 ## --- блок 5: большая карта, кнопки, safe area
 var _fire_btn: Button
 var _aim_btn: Button
+var _harvest_btn: Button
 var _touch_btn_scale: float = 1.0
 var _bigmap: BigMap
 var _bigmap_root: Control
@@ -423,6 +424,12 @@ func copy_perf_report() -> void:
 	toast("Отчёт о производительности скопирован — вставьте в письмо/чат", 3.0)
 
 
+## Кнопка разделки видна, когда рядом туша (этап 2; ставит main).
+func set_harvest_visible(on: bool) -> void:
+	if _harvest_btn != null:
+		_harvest_btn.visible = on and touch_mode
+
+
 func set_fps(value: int) -> void:
 	if _fps_label != null:
 		_fps_label.text = "FPS: %d" % value
@@ -447,6 +454,9 @@ func set_money(value: int) -> void:
 
 func set_stock(used_count: int, cap: int) -> void:
 	var s := "%d/%d" % [used_count, cap]
+	var w := GameState.carried_weight()
+	if w >= 20.0:
+		s += " · %.0f кг" % w
 	if _stock_label.text != s:
 		_stock_label.text = s
 
@@ -935,6 +945,21 @@ func _build_touch_ui() -> void:
 	fire_btn.button_up.connect(_on_fire_up)
 	_touch_ui.add_child(fire_btn)
 	_touch_buttons.append(fire_btn)
+
+	_harvest_btn = _button("Разделать")
+	_harvest_btn.custom_minimum_size = Vector2(96, 64)
+	_harvest_btn.anchor_left = 1.0
+	_harvest_btn.anchor_right = 1.0
+	_harvest_btn.anchor_top = 1.0
+	_harvest_btn.anchor_bottom = 1.0
+	_harvest_btn.offset_left = -240
+	_harvest_btn.offset_right = -140
+	_harvest_btn.offset_top = -140
+	_harvest_btn.offset_bottom = -32
+	_harvest_btn.button_down.connect(func() -> void: Input.action_press("harvest"))
+	_harvest_btn.button_up.connect(func() -> void: Input.action_release("harvest"))
+	_harvest_btn.visible = false
+	_touch_ui.add_child(_harvest_btn)
 
 	_aim_btn = _button("Цель")
 	_aim_btn.custom_minimum_size = Vector2(96, 96)

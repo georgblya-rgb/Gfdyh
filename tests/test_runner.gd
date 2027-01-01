@@ -253,6 +253,24 @@ func _run_tests() -> void:
 	GameState.load_save()
 	check(GameState.used() == GameState.capacity(), "полный склад: товар переживает сейв")
 
+	print("-- этап 2: вес рюкзака и багажник машины --")
+	_fresh(0)
+	GameState.warehouse_level = 3 ## вместимость 50 — иначе вес-тест упрётся в лимит предметов
+	GameState.add_item("salt", 10)
+	check(GameState.carried_weight() == 20.0, "вес: 10 соли = 20 кг")
+	check(GameState.load_speed_mult() == 1.0, "вес: до 45 кг скорость полная")
+	GameState.add_item("salt", 10)
+	check(GameState.carried_weight() == 40.0 and GameState.load_speed_mult() == 1.0, "вес: 40 кг ещё свободно")
+	GameState.add_item("meat", 10)
+	check(GameState.load_speed_mult() < 1.0, "вес: перегруз >45 кг замедляет")
+	_fresh(0)
+	GameState.add_item("meat", 8)
+	GameState.load_car_trunk()
+	check(int(GameState.stock["meat"]) == 0 and int(GameState.car_stock["meat"]) == 8, "багажник: груз переложен в машину")
+	check(GameState.sell_item("meat", 3) == 90, "багажник: продажа работает из багажника")
+	var left_over: int = GameState.unload_car_trunk()
+	check(left_over == 0 and int(GameState.stock["meat"]) == 5, "багажник: выгрузка обратно на себя")
+
 	print("-- сохранение/загрузка, битый сейв --")
 	_fresh(0)
 	GameState.money = 777
@@ -360,12 +378,15 @@ func _run_bot() -> void:
 	var meat0 := int(GameState.stock["meat"])
 	var meat_amount := 0
 	if target != null:
-		meat_amount = int(target.data.meat_amount)
+		meat_amount = int(target.call("meat_total"))
 		var died_ok: bool = target.call("take_damage", 999)
 		check(died_ok, "bot: охота — зверь добыт")
 	await get_tree().process_frame
+	# Этап 2: мясо добывается разделкой туши (E) — бот подходит и разделывает.
+	if target != null and is_instance_valid(target):
+		main.call("_complete_harvest", target)
 	var meat1 := int(GameState.stock["meat"])
-	check(meat1 - meat0 == meat_amount, "bot: склад — мясо легло (+%d)" % (meat1 - meat0))
+	check(meat1 - meat0 == meat_amount, "bot: разделка — мясо в рюкзаке (+%d)" % (meat1 - meat0))
 	# Ресурсы леса для рецепта (подбор в лесу — forage.gd; бот в headless ходит API-ами).
 	GameState.add_item("salt", 2)
 	while int(GameState.stock["meat"]) < 2:

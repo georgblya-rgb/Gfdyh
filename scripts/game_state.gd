@@ -112,6 +112,17 @@ var trophies: Array = [] ## [{species, day, golden}]
 var orders: Array = [] ## [{item, count, reward, done}] на orders_day
 var orders_day: int = 0
 var tutorial_done: bool = false
+## --- этап 2 блок 3: вес, багажник машины, статистика, квесты, приманки
+const ITEM_WEIGHTS := {"meat": 1.0, "salt": 2.0, "berries": 1.0, "mushrooms": 1.0, "honey": 1.0, "sausage": 1.5, "smoked": 2.0, "dried": 1.0, "stew": 1.5}
+const BAIT_PRICE := 25
+const BLIND_PRICE := 150
+const CARRY_HEAVY_KG := 45.0
+const CARRY_MAX_KG := 65.0
+var car_stock: Dictionary = {} ## багажник машины (этап 2): вещи уезжают с игроком
+var stats: Dictionary = {}     ## счётчики для квестов: "meat_sold", "kills_deer", ...
+var quest_stage: int = 0       ## цепочка старосты 0..6 (6 — всё пройдено)
+var baits: int = 0             ## купленные приманки (расходник)
+var has_blind: bool = false    ## засидка куплена (ставится клавишей Z)
 ## Настройки (живут в том же сейве, чтобы не плодить файлы).
 var quality_mode: String = "auto" ## auto | low | medium | high
 var sound_enabled: bool = true
@@ -132,6 +143,13 @@ signal village_changed
 func _ready() -> void:
 	_reset_defaults()
 	load_save()
+
+
+func _empty_stock() -> Dictionary:
+	var d := {}
+	for k in ITEM_KEYS:
+		d[k] = 0
+	return d
 
 
 func _reset_defaults() -> void:
@@ -171,6 +189,11 @@ func _reset_defaults() -> void:
 	orders = []
 	orders_day = 0
 	tutorial_done = false
+	car_stock = _empty_stock()
+	stats = {}
+	quest_stage = 0
+	baits = 0
+	has_blind = false
 
 
 # ------------------------------------------------------------------ сейв
@@ -256,6 +279,20 @@ func load_save() -> void:
 	factory_level = clampi(_to_nonneg(d.get("factory_level", 0), 0), 0, 2)
 	has_dog = d.get("has_dog", false) == true
 	tutorial_done = d.get("tutorial_done", false) == true
+	car_stock = _empty_stock()
+	var raw_car: Variant = d.get("car_stock", {})
+	if raw_car is Dictionary:
+		for k in ITEM_KEYS:
+			if raw_car.has(k):
+				car_stock[k] = _to_nonneg(raw_car.get(k, 0), 0)
+	stats = {}
+	var raw_stats: Variant = d.get("stats", {})
+	if raw_stats is Dictionary:
+		for k in raw_stats.keys():
+			stats[String(k)] = _to_nonneg(raw_stats.get(k, 0), 0)
+	quest_stage = clampi(_to_nonneg(d.get("quest_stage", 0), 0), 0, 6)
+	baits = _to_nonneg(d.get("baits", 0), 0)
+	has_blind = d.get("has_blind", false) == true
 	weapon_upgrades = {}
 	var raw_up: Variant = d.get("weapon_upgrades", {})
 	if raw_up is Dictionary:
@@ -316,6 +353,11 @@ func save() -> void:
 		"orders": orders,
 		"orders_day": orders_day,
 		"tutorial_done": tutorial_done,
+		"car_stock": car_stock,
+		"stats": stats,
+		"quest_stage": quest_stage,
+		"baits": baits,
+		"has_blind": has_blind,
 		"settings": {
 			"quality_mode": quality_mode,
 			"sound_enabled": sound_enabled,
@@ -376,7 +418,57 @@ func used() -> int:
 	var s := 0
 	for k in stock.keys():
 		s += int(stock[k])
+	for k in car_stock.keys():
+		s += int(car_stock[k])
 	return s
+
+
+## Вес товаров пула (для рюкзака/багажника, этап 2).
+func _pool_weight(pool: Dictionary) -> float:
+	var w := 0.0
+	for k in pool.keys():
+		w += float(ITEM_WEIGHTS.get(k, 1.0)) * float(int(pool[k]))
+	return w
+
+
+## Вес того, что несёт игрок на себе (без багажника машины).
+func carried_weight() -> float:
+	return _pool_weight(stock)
+
+
+## Множитель скорости от веса: до 45 кг свободно, дальше тяжелее и медленнее.
+func load_speed_mult() -> float:
+	var w := carried_weight()
+	if w <= CARRY_HEAVY_KG:
+		return 1.0
+	return clampf(1.0 - (w - CARRY_HEAVY_KG) * 0.008, 0.62, 1.0)
+
+
+## Сел в машину: весь груз — в багажник (на спине пусто, машина везёт).
+func load_car_trunk() -> void:
+	for k in ITEM_KEYS:
+		car_stock[k] = int(car_stock.get(k, 0)) + int(stock.get(k, 0))
+		stock[k] = 0
+	save()
+	stock_changed.emit()
+
+
+## Вышел из машины: груз обратно на себя, что не влезло — остаётся в багажнике.
+## Возвращает, сколько предметов осталось в багажнике.
+func unload_car_trunk() -> int:
+	for k in ITEM_KEYS:
+		var have := int(car_stock.get(k, 0))
+		if have <= 0:
+			continue
+		var put := mini(have, free_space())
+		stock[k] = int(stock.get(k, 0)) + put
+		car_stock[k] = have - put
+	save()
+	stock_changed.emit()
+	var left := 0
+	for k in car_stock.keys():
+		left += int(car_stock[k])
+	return left
 
 
 func free_space() -> int:
@@ -412,10 +504,16 @@ func take_items(need: Dictionary) -> void:
 func sell_item(key: String, amount: int) -> int:
 	if not stock.has(key):
 		return 0
-	var n := mini(amount, int(stock[key]))
+	var avail := int(stock[key]) + int(car_stock.get(key, 0))
+	var n := mini(amount, avail)
 	if n <= 0:
 		return 0
-	stock[key] = int(stock[key]) - n
+	var from_stock := mini(n, int(stock[key]))
+	stock[key] = int(stock[key]) - from_stock
+	var rest := n - from_stock
+	if rest > 0:
+		car_stock[key] = int(car_stock.get(key, 0)) - rest
+	stats[key + "_sold"] = int(stats.get(key + "_sold", 0)) + n
 	var gained := n * int(ITEM_PRICES.get(key, 0))
 	money += gained
 	add_xp(gained / 60) ## блок 4: торговля качает уровень охотника
@@ -624,6 +722,7 @@ func record_kill(species: String, is_golden: bool) -> void:
 		trophies.append({"species": species, "day": day, "golden": true})
 	journal[species] = e
 	save()
+	stats["kills_" + species] = int(stats.get("kills_" + species, 0)) + 1
 
 
 func weapon_tier(key: String) -> int:

@@ -10,6 +10,9 @@ signal died
 signal footstep(sprint: bool)
 
 const SPEED := 9.0
+## Этап 2: множитель скорости от веса рюкзака (ставит main) и запрет бега.
+var load_mult: float = 1.0
+var allow_sprint: bool = true
 const RUN_MULT := 1.7
 const EYE_HEIGHT := 1.7
 const MAX_HEALTH := 100.0
@@ -96,9 +99,9 @@ func _physics_process(delta: float) -> void:
 		move = _touch_move
 	if move.length() > 1.0:
 		move = move.normalized()
-	var sprint := (Input.is_action_pressed("run") or _touch_sprint) and not crouching
+	var sprint := (Input.is_action_pressed("run") or _touch_sprint) and not crouching and allow_sprint
 	sprinting_now = sprint
-	var speed := SPEED * (RUN_MULT if sprint else 1.0)
+	var speed := SPEED * (RUN_MULT if sprint else 1.0) * load_mult
 	if crouching:
 		speed *= CROUCH_SPEED
 
