@@ -430,24 +430,37 @@ jobs:
           sudo udevadm trigger --action=change || true
           ls -l /dev/kvm || echo "no /dev/kvm - software emulation fallback"
 
-      - name: Boot on emulator 60s, capture screen + logcat + boot.log
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          target: default
-          arch: x86_64
-          profile: pixel_6
-          emulator-boot-timeout: 1200
-          script: |
-            adb install -r build/android-x86/Ohota3D-x86.apk
-            adb shell monkey -p ru.hunt3d.village -c android.intent.category.LAUNCHER 1 || true
-            sleep 60
-            adb shell pidof ru.hunt3d.village > pid.txt || echo "NOT_RUNNING" > pid.txt
-            cat pid.txt
-            adb exec-out screencap -p > emulator-screen.png || true
-            adb shell cat /sdcard/Android/data/ru.hunt3d.village/files/boot.log > boot.log || true
-            adb logcat -d > logcat.txt || true
-            echo "--- boot.log ---"; cat boot.log || true
+      - name: Install emulator + AVD, boot it (manual, SwiftShader)
+        run: |
+          set -o pipefail
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "emulator" "system-images;android-34;default;x86_64" 2>&1 | tail -n 3
+          echo no | avdmanager create avd -n test -k "system-images;android-34;default;x86_64" -d pixel_6 2>&1 | tail -n 3 || echo no | avdmanager create avd -n test -k "system-images;android-34;default;x86_64" 2>&1 | tail -n 3
+          nohup emulator -avd test -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot > emulator.log 2>&1 &
+          adb wait-for-device
+          B=""
+          for i in $(seq 1 72); do
+            B=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$B" = "1" ] && break
+            sleep 5
+          done
+          echo "boot_completed=[$B] after $i tries"
+          tail -n 25 emulator.log || true
+          [ "$B" = "1" ] || { echo "::error::emulator did not boot in 360s"; exit 1; }
+          adb shell settings put global window_animation_scale 0 || true
+
+      - name: Install APK, launch, 60s, capture screen + logcat + boot.log
+        run: |
+          set -o pipefail
+          adb install -r build/android-x86/Ohota3D-x86.apk 2>&1 | tail -n 3
+          adb shell monkey -p ru.hunt3d.village -c android.intent.category.LAUNCHER 1 || true
+          sleep 60
+          adb shell pidof ru.hunt3d.village > pid.txt || echo "NOT_RUNNING" > pid.txt
+          cat pid.txt
+          adb exec-out screencap -p > emulator-screen.png || true
+          adb shell cat /sdcard/Android/data/ru.hunt3d.village/files/boot.log > boot.log || true
+          adb logcat -d > logcat.txt || true
+          echo "--- boot.log ---"; cat boot.log || true
 
       - name: Fail if app crashed or never reached menu
         if: always()
@@ -480,6 +493,7 @@ jobs:
             emulator-screen.png
             pid.txt
             sign-x86.log
+            emulator.log
           if-no-files-found: ignore
           retention-days: 30
 
