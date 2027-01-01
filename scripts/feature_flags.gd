@@ -16,12 +16,15 @@ static var blood_burst: bool = true
 static var color_moods: bool = true
 static var animal_models: bool = true
 static var audio: bool = true
+## Лесенка T1-T7: 0 = обычная игра, 5 = только меню, 6 = без деревни/зверей, 7 = +звери и деревня.
+static var rung: int = 0
 static var safe_mode: bool = false
 
 const _BOOT_LOG := "user://boot.log"
 const _BOOT_MARKER := "user://boot_marker.txt"
 const _KEYS := ["pbr", "terrain_noise", "glow", "volumetric", "light_shafts",
 	"ambient_particles", "blood_burst", "color_moods", "animal_models", "audio"]
+const _STAGE_FILE := "user://boot_stage.txt"
 
 
 static func apply_all() -> void:
@@ -35,8 +38,12 @@ static func apply_all() -> void:
 		for k in _KEYS:
 			if cfg.has_section_key("features", k):
 				_set_key(k, bool(cfg.get_value("features", k, true)))
+		if cfg.has_section_key("features", "rung"):
+			rung = int(cfg.get_value("features", "rung", 0))
 	# 3) Командная строка: --no-pbr, --no-animals (животные) и т.п.
 	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--rung="):
+			rung = a.trim_prefix("--rung=").to_int()
 		if a.begins_with("--no-"):
 			var name := a.trim_prefix("--no-")
 			if name == "animals":
@@ -135,6 +142,25 @@ static func boot_tail(n: int) -> String:
 		if lines[i] != "":
 			out.append(lines[i])
 	return "\n".join(out)
+
+
+## Этап загрузки для экрана: переживает краш, следующий запуск показывает,
+## на каком этапе умер прошлый (без доступа к файлам Android/data).
+static func write_last_stage(t: String) -> void:
+	var f := FileAccess.open(_STAGE_FILE, FileAccess.WRITE)
+	if f != null:
+		f.store_string(t)
+		f.flush()
+		f.close()
+
+
+static func read_last_stage() -> String:
+	var f := FileAccess.open(_STAGE_FILE, FileAccess.READ)
+	if f == null:
+		return ""
+	var s := f.get_as_text().strip_edges()
+	f.close()
+	return s
 
 
 static func _read_marker() -> String:

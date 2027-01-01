@@ -101,6 +101,61 @@ var _blind_fwd := Vector3.FORWARD
 var _screenshot_preset: String = ""
 var _animal_cache: Dictionary = {}
 var _offline_report: String = ""
+var _boot_layer: CanvasLayer = null
+var _boot_label: Label = null
+var _rung_early: bool = false ## T5: только меню, без мира
+
+
+## Большой экран этапов загрузки (лесенка T5-T7, safe mode): этап виден
+## на телефоне без доступа к файлам; прошлый краш-этап показывается при
+## следующем запуске + кнопка копирования лога в буфер обмена.
+func _boot_overlay_init() -> void:
+	if not (FeatureFlags.rung > 0 or FeatureFlags.safe_mode):
+		return
+	_boot_layer = CanvasLayer.new()
+	_boot_layer.layer = 128
+	add_child(_boot_layer)
+	var bg := ColorRect.new()
+	bg.color = Color(0.04, 0.05, 0.09, 0.94)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_boot_layer.add_child(bg)
+	_boot_label = Label.new()
+	_boot_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_boot_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boot_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_boot_label.add_theme_font_size_override("font_size", 40)
+	_boot_label.text = "Охота 3D: старт…"
+	_boot_layer.add_child(_boot_label)
+	var prev := FeatureFlags.read_last_stage()
+	if prev != "" and prev != "MENU_OK":
+		_boot_label.text = "Прошлый запуск умер на этапе:\n%s" % prev
+		var btn := Button.new()
+		btn.text = "Скопировать boot.log"
+		btn.add_theme_font_size_override("font_size", 28)
+		btn.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+		btn.offset_left = -200.0
+		btn.offset_right = 200.0
+		btn.offset_top = -150.0
+		btn.offset_bottom = -80.0
+		btn.pressed.connect(func() -> void: DisplayServer.clipboard_set(FeatureFlags.boot_tail(40)))
+		_boot_layer.add_child(btn)
+
+
+func _boot_stage(text: String) -> void:
+	FeatureFlags.write_last_stage(text)
+	FeatureFlags.boot_log("stage: " + text)
+	if _boot_label != null:
+		_boot_label.text = "Этап загрузки:\n" + text
+	if _boot_layer != null:
+		await get_tree().process_frame
+		await get_tree().process_frame
+
+
+func _boot_overlay_done() -> void:
+	FeatureFlags.write_last_stage("MENU_OK")
+	FeatureFlags.mark_boot_ok()
+	if _boot_layer != null:
+		_boot_layer.visible = false
 
 
 func _ready() -> void:
@@ -108,9 +163,20 @@ func _ready() -> void:
 	_parse_args()
 	FeatureFlags.apply_all()
 	FeatureFlags.mark_boot_start()
+	_boot_overlay_init()
 	_setup_input()
 	_build_environment()
 	FeatureFlags.boot_log("env_done")
+	await _boot_stage("1/6 Среда готова")
+	if FeatureFlags.rung == 5:
+		_rung_early = true
+		_hud = GameHud.new()
+		_hud.force_touch_ui = _force_touch
+		add_child(_hud)
+		_hud.show_start()
+		await _boot_stage("МЕНЮ БЕЗ МИРА (T5)")
+		_boot_overlay_done()
+		return
 
 	var wb := WorldBuilder.new()
 	_world_builder = wb
@@ -120,6 +186,7 @@ func _ready() -> void:
 	_fire_light = built.get("fire_light") as OmniLight3D
 	_water_mat = built.get("water_mat") as BaseMaterial3D
 	FeatureFlags.boot_log("world_done")
+	await _boot_stage("2/6 Мир построен")
 
 	_player = Player.new()
 	_player.name = "Player"
@@ -143,8 +210,12 @@ func _ready() -> void:
 	_village_world = VillageWorld.new()
 	_village_world.name = "VillageWorld"
 	add_child(_village_world)
-	_village_world.build_all()
-	FeatureFlags.boot_log("village_done")
+	if FeatureFlags.rung == 6:
+		await _boot_stage("3/6 Деревня пропущена (T6)")
+	else:
+		_village_world.build_all()
+		FeatureFlags.boot_log("village_done")
+		await _boot_stage("3/6 Деревня готова")
 
 	_workforce = Workforce.new()
 	_workforce.name = "Workforce"
@@ -165,10 +236,11 @@ func _ready() -> void:
 	if GameState.has_car:
 		_car.park_at_camp()
 	_spawn_dog_if_owned()
+	await _boot_stage("4/6 Игрок, оружие, машина готовы")
 
 	_load_all_animal_data()
 	_spawn_initial_animals()
-	FeatureFlags.boot_log("animals_done")
+	await _boot_stage("5/6 Звери пропущены (T6)" if FeatureFlags.rung == 6 else "5/6 Звери готовы")
 
 	_hud = GameHud.new()
 	_hud.force_touch_ui = _force_touch
@@ -238,7 +310,8 @@ func _ready() -> void:
 		GameState.day_clock = 0.12 * GameState.DAY_LENGTH
 	_workforce.reset_runtime()
 	_update_sun(0.0)
-	FeatureFlags.mark_boot_ok()
+	await _boot_stage("6/6 Меню")
+	_boot_overlay_done()
 	FeatureFlags.boot_log("MENU_OK safe=%s" % FeatureFlags.safe_mode)
 
 	if _hud != null:
@@ -326,6 +399,8 @@ func _setup_input() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _rung_early:
+		return
 	if _screenshot_path != "":
 		return # в скриншот-режиме управление не нужно
 	# Открытые панели магазина/деревни закрываются раньше паузы.
@@ -763,6 +838,8 @@ func _update_sun(_delta: float) -> void:
 # ------------------------------------------------------------------ логика
 
 func _process(delta: float) -> void:
+	if _rung_early:
+		return
 	if _fly_seconds > 0.0 and _fly_t >= 0.0:
 		_update_flythrough(delta)
 	_time += delta
@@ -794,7 +871,7 @@ func _process(delta: float) -> void:
 	_spawn_t += delta
 	if _spawn_t >= 2.0:
 		_spawn_t = 0.0
-		if _animals.size() < ANIMAL_MAX and _state != UiState.PAUSED:
+		if _animals.size() < ANIMAL_MAX and _state != UiState.PAUSED and FeatureFlags.rung != 6:
 			_spawn_animal()
 			if _state == UiState.START or _state == UiState.SHOP or _state == UiState.VILLAGE:
 				var a := _animals[_animals.size() - 1]
@@ -1692,6 +1769,8 @@ func _pick_animal_data() -> AnimalData:
 
 
 func _spawn_initial_animals() -> void:
+	if FeatureFlags.rung == 6:
+		return ## T6: мир без животных
 	# КРАШ-ФИКС: в _ready спавним только героя у лагеря (фон меню).
 	# Остальные — потоково после меню (_spawn_rest_deferred), без
 	# блокировки главного потока загрузкой моделей всех видов сразу.
@@ -1701,6 +1780,8 @@ func _spawn_initial_animals() -> void:
 ## Доспавн до ANIMAL_MAX по 2 зверя в кадр (загрузка моделей не висит
 ## на стартовом экране; ошибки одной модели не должны ронять старт).
 func _spawn_rest_deferred() -> void:
+	if FeatureFlags.rung == 6:
+		return ## T6: мир без животных
 	var guard := 0
 	while _animals.size() < ANIMAL_MAX and guard < 400:
 		_spawn_animal()

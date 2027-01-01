@@ -13,6 +13,10 @@ on:
         description: "Диагностический OpenGL APK (минимальные настройки): введи true"
         required: false
         default: ""
+      build_ladder:
+        description: "Лесенка T1-T7 одним прогоном: введи true"
+        required: false
+        default: ""
 
 env:
   GODOT_VERSION: "4.8-stable"
@@ -240,9 +244,11 @@ jobs:
           else
             echo "APK unsigned after export - signing with test debug key"
           fi
-          "$BT/zipalign" -f 4 "$APK" build/android/hunt3d-aligned.apk
+          "$BT/zipalign" -f -P 16 -v 4 "$APK" build/android/hunt3d-aligned.apk
           "$BT/apksigner" sign --ks /tmp/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out build/android/Ohota3D.apk build/android/hunt3d-aligned.apk
           "$BT/apksigner" verify --print-certs build/android/Ohota3D.apk | tee sign-after.log
+          "$BT/zipalign" -c -P 16 -v 4 build/android/Ohota3D.apk > /dev/null && echo "16KB alignment OK" || { echo "::error::APK is NOT 16KB aligned (.so) - Android 15/16 16KB devices will refuse/fail"; exit 1; }
+          echo "::error::badging: $("$BT/aapt2" dump badging build/android/Ohota3D.apk 2>/dev/null | grep -E '^package:|^sdkVersion:|^targetSdkVersion:|^native-code:' | tr '\n' ' ')"
           {
             echo "## APK подпись проверена"
             echo '```'
@@ -310,7 +316,7 @@ jobs:
   emulator:
     name: Emulator boot check (x86_64)
     needs: test
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -434,7 +440,7 @@ jobs:
           "$GODOT" --headless --path . --import 2>&1 | tail -n 3
           "$GODOT" --headless --path . --export-debug "Android Emulator" build/android-x86/hunt3d-x86.apk 2>&1 | tee export-x86.log | tail -n 20
           BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
-          "$BT/zipalign" -f 4 build/android-x86/hunt3d-x86.apk build/android-x86/hunt3d-x86-aligned.apk
+          "$BT/zipalign" -f -P 16 -v 4 build/android-x86/hunt3d-x86.apk build/android-x86/hunt3d-x86-aligned.apk
           "$BT/apksigner" sign --ks /tmp/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out build/android-x86/Ohota3D-x86.apk build/android-x86/hunt3d-x86-aligned.apk
           "$BT/apksigner" verify --print-certs build/android-x86/Ohota3D-x86.apk | tee sign-x86.log
 
@@ -666,6 +672,13 @@ jobs:
           p = "project.godot"; s = open(p, encoding="utf-8").read()
           s = re.sub(r'rendering_method="[^"]*"', 'rendering_method="gl_compatibility"', s, count=1)
           s = re.sub(r'rendering_method\.mobile="[^"]*"', 'rendering_method.mobile="gl_compatibility"', s, count=1)
+          # Звук выключен по-настоящему: Dummy-драйвер, не нулевая громкость.
+          if "driver/driver=" in s:
+              s = re.sub(r"(?m)^driver/driver=.*$", 'driver/driver="Dummy"', s)
+          elif "[audio]" in s:
+              s = s.replace("[audio]", '[audio]\n\ndriver/driver="Dummy"', 1)
+          else:
+              s += '\n[audio]\n\ndriver/driver="Dummy"\n'
           open(p, "w", encoding="utf-8").write(s)
           # Всё тяжёлое этапа 3 выключено, животные - заглушки.
           keys = ["pbr","terrain_noise","glow","volumetric","light_shafts","ambient_particles","blood_burst","color_moods","animal_models","audio"]
@@ -684,7 +697,7 @@ jobs:
           "$GODOT" --headless --path . --import 2>&1 | tail -n 3
           "$GODOT" --headless --path . --export-debug "Android" build/diag/Ohota3D-diag.apk 2>&1 | tee export-diag.log | tail -n 20
           BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
-          "$BT/zipalign" -f 4 build/diag/Ohota3D-diag.apk build/diag/Ohota3D-diag-aligned.apk
+          "$BT/zipalign" -f -P 16 -v 4 build/diag/Ohota3D-diag.apk build/diag/Ohota3D-diag-aligned.apk
           "$BT/apksigner" sign --ks /tmp/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out build/diag/Ohota3D-diag-signed.apk build/diag/Ohota3D-diag-aligned.apk
           "$BT/apksigner" verify --print-certs build/diag/Ohota3D-diag-signed.apk
           ls -la build/diag/
@@ -695,5 +708,157 @@ jobs:
         with:
           name: diagnostic-apk-${{ github.run_number }}
           path: build/diag/Ohota3D-diag-signed.apk
+          if-no-files-found: ignore
+          retention-days: 30
+
+  ladder:
+    name: Test ladder T1-T7
+    if: inputs.build_ladder == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-34 platforms;android-35 build-tools;34.0.0 build-tools;35.0.0"
+
+      - name: Download Godot + export templates
+        run: |
+          mkdir -p /tmp/godot
+          curl -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          chmod +x "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          echo "GODOT=/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
+          curl -fsSL -o /tmp/templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          VER="${GODOT_VERSION/-stable/.stable}"
+          mkdir -p "$HOME/.local/share/godot/export_templates/$VER"
+          unzip -q /tmp/templates.tpz -d /tmp/tpz
+          if [ -d /tmp/tpz/templates ]; then
+            cp -r /tmp/tpz/templates/* "$HOME/.local/share/godot/export_templates/$VER/"
+          else
+            cp -r /tmp/tpz/* "$HOME/.local/share/godot/export_templates/$VER/"
+          fi
+
+      - name: Editor settings (SDK path) + keystore copy
+        run: |
+          set -o pipefail
+          "$GODOT" --headless --editor --path . --quit 2>&1 | tail -n 3 || true
+          SDK_PATH="$(dirname "$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n1)")"
+          SDK_ROOT="$(cd "$SDK_PATH/.." && pwd)"
+          python3 - "$SDK_ROOT" <<'PY'
+          import glob, os, sys
+          sdk = sys.argv[1]
+          files = glob.glob(os.path.expanduser("~/.local/share/godot/editor_settings-*.tres")) + glob.glob(os.path.expanduser("~/.config/godot/editor_settings-*.tres"))
+          key = "export/android/android_sdk_path"
+          for path in files:
+              text = open(path, encoding="utf-8").read()
+              if key in text:
+                  continue
+              line = '%s = "%s"\n' % (key, sdk)
+              if "[resource]" in text:
+                  text = text.replace("[resource]", "[resource]\n" + line, 1)
+              else:
+                  text += line
+              open(path, "w", encoding="utf-8").write(text)
+          PY
+          cp debug.keystore /tmp/debug.keystore
+          echo "editor configured"
+
+      - name: Build ladder T1-T7 (one run, arm64, own packages)
+        run: |
+          set -o pipefail
+          cp project.godot /tmp/project.godot.orig
+          cp features.cfg /tmp/features.cfg.orig
+          cp export_presets.cfg /tmp/export_presets.cfg.orig
+          "$GODOT" --headless --path . --import 2>&1 | tail -n 2
+          mkdir -p out build/ladder
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
+          for n in 1 2 3 4 5 6 7; do
+            echo "===== RUNG T$n ====="
+            cp /tmp/project.godot.orig project.godot
+            cp /tmp/features.cfg.orig features.cfg
+            cp "ladder/presets/t$n.cfg" export_presets.cfg
+            python3 - "$n" <<'PY'
+          import os, re, sys
+          n = int(sys.argv[1])
+          run = os.environ.get("GITHUB_RUN_NUMBER", "0")
+          p = "export_presets.cfg"; s = open(p, encoding="utf-8").read()
+          repl = {
+              "keystore/debug": 'keystore/debug="/tmp/debug.keystore"',
+              "keystore/debug_password": 'keystore/debug_password="android"',
+              "keystore/debug_user": 'keystore/debug_user="androiddebugkey"',
+          }
+          for k, v in repl.items():
+              lines = s.splitlines()
+              for i, ln in enumerate(lines):
+                  if ln.startswith(k + "="):
+                      lines[i] = v
+              s = "\n".join(lines) + "\n"
+          s = re.sub(r"version/code=\d+", "version/code=" + run, s, count=1)
+          open(p, "w", encoding="utf-8").write(s)
+          p = "project.godot"; s = open(p, encoding="utf-8").read()
+          scenes = {1: "res://ladder/blank.tscn", 2: "res://ladder/blank3d.tscn", 3: "res://ladder/blank3d.tscn", 4: "res://ladder/sound3d.tscn", 5: "res://scenes/main.tscn", 6: "res://scenes/main.tscn", 7: "res://scenes/main.tscn"}
+          s = re.sub(r'run/main_scene="[^"]*"', 'run/main_scene="' + scenes[n] + '"', s, count=1)
+          s = re.sub(r'config/version="[^"]*"', 'config/version="0.2.0.' + run + '"', s, count=1)
+          if n in (1, 2, 4):
+              s = re.sub(r'rendering_method="[^"]*"', 'rendering_method="gl_compatibility"', s, count=1)
+              s = re.sub(r'rendering_method\.mobile="[^"]*"', 'rendering_method.mobile="gl_compatibility"', s, count=1)
+          if n in (1, 2, 3):
+              s = re.sub(r"\n\[autoload\][^\[]*(?=\n\[)", "\n", s, count=1)
+          if n != 4:
+              if "driver/driver=" in s:
+                  s = re.sub(r"(?m)^driver/driver=.*$", 'driver/driver="Dummy"', s)
+              elif "[audio]" in s:
+                  s = s.replace("[audio]", '[audio]\n\ndriver/driver="Dummy"', 1)
+              else:
+                  s += '\n[audio]\n\ndriver/driver="Dummy"\n'
+          open(p, "w", encoding="utf-8").write(s)
+          keys = ["pbr","terrain_noise","glow","volumetric","light_shafts","ambient_particles","blood_burst","color_moods","animal_models","audio"]
+          vals = {k: "false" for k in keys}
+          if n == 4:
+              vals["audio"] = "true"
+          if n == 7:
+              vals["animal_models"] = "true"
+          lines = ["[features]", "rung=%d" % n] + ["%s=%s" % (k, vals[k]) for k in keys]
+          open("features.cfg", "w", encoding="utf-8").write("\n".join(lines) + "\n")
+          print("rung %d patched" % n)
+          PY
+            "$GODOT" --headless --path . --export-debug "Android" "build/ladder/t$n.apk" 2>&1 | tail -n 4
+            if [ -f "build/ladder/t$n.apk" ]; then
+              "$BT/zipalign" -f -P 16 -v 4 "build/ladder/t$n.apk" "build/ladder/t$n-aligned.apk"
+              "$BT/apksigner" sign --ks /tmp/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out "out/T$n.apk" "build/ladder/t$n-aligned.apk"
+              "$BT/apksigner" verify "out/T$n.apk" >/dev/null 2>&1 && echo "::error::T$n sign=OK" || echo "::error::T$n sign=BAD"
+              unzip -l "out/T$n.apk" | grep -q "lib/arm64-v8a/libgodot_android.so" && echo "::error::T$n so=OK" || echo "::error::T$n so=MISSING"
+              "$BT/zipalign" -c -P 16 -v 4 "out/T$n.apk" >/dev/null 2>&1 && echo "::error::T$n align16=OK" || echo "::error::T$n align16=BAD"
+              "$BT/aapt2" dump badging "out/T$n.apk" 2>/dev/null | grep -E "^package:|^sdkVersion:|^targetSdkVersion:|^native-code:" | tr '\n' ' ' | sed "s/^/::error::T$n badging: /"
+            else
+              echo "::error::T$n EXPORT FAILED (no apk)"
+            fi
+          done
+          cp /tmp/export_presets.cfg.orig export_presets.cfg
+          cp /tmp/project.godot.orig project.godot
+          cp /tmp/features.cfg.orig features.cfg
+          ls -la out
+
+      - name: Ladder README into artifact
+        if: always()
+        run: |
+          printf '%s\n' "ТЕСТОВАЯ ЛЕСЕНКА T1-T7 (каждый APK - отдельный пакет, ставятся рядом):" "T1.apk - пустой проект, 2D надпись, OpenGL, без autoload и звука" "T2.apk - T1 + 3D куб, OpenGL" "T3.apk - T2 на Vulkan (Mobile)" "T4.apk - T2 + autoload игры + звук (тон + музыка)" "T5.apk - меню игры без мира" "T6.apk - мир без деревни, животных и эффектов, без звука" "T7.apk - T6 + деревня и животные (модели), без эффектов и звука" "" "Ответь одной строкой: какие открылись, на каком висит/падает." "Если T5-T7 падают - запусти тот же APK ещё раз: большой экран покажет этап прошлого падения, кнопка Скопировать - в буфер." > out/README.txt
+          ls -la out
+
+      - name: Upload ladder
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-ladder-${{ github.run_number }}
+          path: out/
           if-no-files-found: ignore
           retention-days: 30

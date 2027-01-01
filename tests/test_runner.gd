@@ -442,6 +442,12 @@ func _run_tests() -> void:
 		await get_tree().process_frame
 		var hp_after := int(target.get("health"))
 		check(hp_after < hp_before, "выстрел: олень получил урон (%d -> %d)" % [hp_before, hp_after])
+	# Сворачивание/пауза: NOTIFICATION_APPLICATION_PAUSED пишет сейв (main._notification).
+	GameState.money = 4242
+	main.call("_notification", Node.NOTIFICATION_APPLICATION_PAUSED)
+	GameState.money = 0
+	GameState.load_save()
+	check(GameState.money == 4242, "пауза: сейв записан по сворачиванию, возврат читает файл")
 	main.queue_free()
 	await get_tree().process_frame
 
