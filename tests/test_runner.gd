@@ -6,6 +6,19 @@ extends Node
 
 var _failures: Array[String] = []
 var _checks: int = 0
+var _frames: int = 0
+var _finished: bool = false
+
+
+## Watchdog: если движок завис в кадрах (ошибка без quit), выходим с кодом 2 —
+## CI не висит до таймаута, а лог показывает последнюю секцию.
+func _process(_delta: float) -> void:
+	if _finished:
+		return
+	_frames += 1
+	if _frames > 30000:
+		printerr("WATCHDOG: 30000 кадров без завершения — аварийный выход")
+		get_tree().quit(2)
 
 
 func _ready() -> void:
@@ -19,6 +32,7 @@ func _run() -> void:
 		await _run_bot()
 	else:
 		await _run_tests()
+	_finished = true
 	print("=== ИТОГО: проверок %d, провалено %d ===" % [_checks, _failures.size()])
 	for f in _failures:
 		print("FAIL: ", f)
@@ -146,6 +160,49 @@ func _run_tests() -> void:
 	check(int(res["money"]) == -120, "offline: 2 перехода дня = -120$ зарплаты")
 	wf.queue_free()
 
+	print("-- прогрессия: уровень, улучшения, заказы, собака, журнал --")
+	_fresh(50000)
+	check(GameState.hunter_level == 1, "прогресс: уровень 1 на старте")
+	check(not bool(GameState.buy_weapon_upgrade("rifle")["ok"]), "прогресс: тир1 раньше уровня 2 запрещён")
+	var lvl1 := GameState.add_xp(1000)
+	check(GameState.hunter_level >= 4 and lvl1 > 0, "прогресс: XP поднимает уровень (стал %d)" % GameState.hunter_level)
+	var up1 := GameState.buy_weapon_upgrade("rifle")
+	check(bool(up1["ok"]) and GameState.weapon_tier("rifle") == 1, "прогресс: улучшение оружия тир1")
+	_fresh(50000)
+	GameState.add_item("meat", 6)
+	GameState.add_item("salt", 3)
+	GameState.build_workshop()
+	var fu := GameState.buy_factory_upgrade()
+	check(bool(fu["ok"]) and GameState.factory_level == 1, "завод+: улучшение уровня 1")
+	var wf2 := Workforce.new()
+	add_child(wf2)
+	var rr := wf2.start_recipe("sausage")
+	check(bool(rr["ok"]), "завод+: рецепт стартовал")
+	var left0 := float(GameState.job.get("left", -1.0))
+	check(left0 < 20.0 and left0 > 10.0, "завод+: время делится на 1.35 (осталось %.1f)" % left0)
+	for i in 8:
+		wf2.tick(5.0)
+	check(int(GameState.stock["sausage"]) == 2, "завод+: колбаса готова быстрее")
+	wf2.queue_free()
+	_fresh(1000)
+	GameState.day = 1
+	GameState.orders_day = 0
+	GameState.orders = []
+	GameState.ensure_orders()
+	check(GameState.orders.size() == 3, "заказы: 3 на день")
+	var o0: Dictionary = GameState.orders[0]
+	GameState.add_item(String(o0["item"]), int(o0["count"]))
+	var money_ord := GameState.money
+	var of := GameState.fulfill_order(0)
+	check(bool(of["ok"]) and GameState.money == money_ord + int(of["reward"]), "заказы: сдача платит награду")
+	check(not bool(GameState.fulfill_order(0)["ok"]), "заказы: повторно сдать нельзя")
+	_fresh(5000)
+	check(bool(GameState.buy_dog()["ok"]) and GameState.has_dog, "собака: куплена за 600$")
+	check(not bool(GameState.buy_dog()["ok"]), "собака: вторая не продаётся")
+	check(GameState.RECIPES_DATA.has("stew") and GameState.ITEM_PRICES.has("stew"), "рагу: рецепт и цена есть")
+	GameState.record_kill("deer", true)
+	check(int((GameState.journal["deer"] as Dictionary)["golden"]) == 1 and GameState.trophies.size() == 1, "журнал: золотая добыча записана")
+
 	print("-- сохранение/загрузка, битый сейв --")
 	_fresh(0)
 	GameState.money = 777
@@ -180,15 +237,19 @@ func _run_tests() -> void:
 	_fresh(0)
 	var packed: PackedScene = load("res://scenes/main.tscn")
 	check(packed != null, "main.tscn грузится")
+	print("-- main.tscn: инстанцирую (тяжёлый билд мира) --")
 	var main = packed.instantiate()
 	add_child(main)
+	print("-- main.tscn: _ready отработал --")
 	await get_tree().process_frame
 	await get_tree().process_frame
+	print("-- main.tscn: кадры пошли --")
 	var animals: Array = main.get("_animals")
 	var player = main.get("_player")
 	check(player != null, "main: игрок создан")
 	check(animals.size() == 26, "спавнер: 26 животных в стартовом спавне (есть %d)" % animals.size())
-	check(is_instance_valid(player.get_node_or_null("..")) or true, "main: дерево сцены живо")
+	check(player != null and (player as Node).is_inside_tree(), "main: игрок в дереве сцены")
+	print("-- main: старт игры --")
 	main.call("_start_game")
 	check(not bool(player.get("frozen")), "main: _start_game разморозил игрока")
 	# Живой выстрел: ставим игрока в 3 м перед оленем и жмём на курок.
@@ -213,6 +274,7 @@ func _run_tests() -> void:
 		await get_tree().physics_frame
 		await get_tree().process_frame
 		var weapon = main.get("_weapon")
+		print("-- выстрел: try_fire --")
 		weapon.call("try_fire")
 		await get_tree().process_frame
 		await get_tree().process_frame
@@ -227,9 +289,11 @@ func _run_tests() -> void:
 func _run_bot() -> void:
 	print("-- БОТ: охота -> склад -> завод -> продажа -> покупка --")
 	_fresh(6000)
+	print("-- bot: инстанцирую main --")
 	var packed: PackedScene = load("res://scenes/main.tscn")
 	var main = packed.instantiate()
 	add_child(main)
+	print("-- bot: main готов --")
 	await get_tree().process_frame
 	await get_tree().process_frame
 	main.call("_start_game")
@@ -273,5 +337,11 @@ func _run_bot() -> void:
 	GameState.money = 0
 	GameState.load_save()
 	check(GameState.money == money_keep, "bot: прогресс пережил «перезапуск»")
+	# Собака: покупка и спавн (сигнал UI в боте зовём напрямую)
+	if GameState.money >= GameState.DOG_PRICE + 100:
+		check(bool(GameState.buy_dog()["ok"]), "bot: собака куплена")
+		main.call("_spawn_dog_if_owned")
+		await get_tree().process_frame
+		check(main.get("_dog") != null, "bot: собака заспавнилась")
 	main.queue_free()
 	await get_tree().process_frame

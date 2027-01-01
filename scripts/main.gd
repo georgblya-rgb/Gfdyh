@@ -25,6 +25,7 @@ var _animals: Array[Animal] = []
 var _in_herd_spawn: bool = false
 var _hero_deer: Animal
 var _car: Car
+var _dog: Dog
 var _forage: Forage
 var _village_world: VillageWorld
 var _shop_ui: ShopVillageUI
@@ -103,6 +104,7 @@ func _ready() -> void:
 	_workforce = Workforce.new()
 	_workforce.name = "Workforce"
 	add_child(_workforce)
+	GameState.ensure_orders()
 
 	_forage = Forage.new()
 	_forage.name = "Forage"
@@ -117,6 +119,7 @@ func _ready() -> void:
 	_car.setup(_player, _player.camera)
 	if GameState.has_car:
 		_car.park_at_camp()
+	_spawn_dog_if_owned()
 
 	_load_all_animal_data()
 	_spawn_initial_animals()
@@ -143,6 +146,7 @@ func _ready() -> void:
 	_shop_ui.action_performed.connect(_on_econ_action)
 	_shop_ui.weapon_equip_requested.connect(func(key: String) -> void: _select_weapon(key, false))
 	_shop_ui.car_purchase_requested.connect(_on_car_purchased)
+	_shop_ui.dog_purchase_requested.connect(_spawn_dog_if_owned)
 	_shop_ui.reset_requested.connect(_reset_save)
 	_shop_ui.closed.connect(_on_panels_closed)
 
@@ -553,7 +557,10 @@ func _advance_clock(delta: float) -> void:
 	if GameState.day_clock >= GameState.DAY_LENGTH:
 		GameState.day_clock -= GameState.DAY_LENGTH
 		GameState.day += 1
+		GameState.ensure_orders()
 		GameState.save()
+		if _hud != null:
+			_hud.toast("День %d. Свежие заказы ждут в деревне (V)" % GameState.day, 4.0)
 
 
 func _update_minimap() -> void:
@@ -563,6 +570,10 @@ func _update_minimap() -> void:
 			points.append({"kind": "animal", "pos": a.global_position, "aggressive": a.data.aggressive})
 	if GameState.has_car and _car != null:
 		points.append({"kind": "car", "pos": _car.global_position})
+	if _dog != null:
+		var dp := _dog.get_found_pos()
+		if is_finite(dp.x):
+			points.append({"kind": "dog_target", "pos": dp})
 	_hud.set_minimap(_player.global_position, points, _screenshot_path == "")
 
 
@@ -709,6 +720,9 @@ func _reset_save() -> void:
 	_shop_ui.external_blocked = false
 	if _workforce != null:
 		_workforce.reset_runtime()
+	if _dog != null:
+		_dog.queue_free()
+		_dog = null
 	if _car != null:
 		_car.driving = false
 		_car.speed = 0.0
@@ -952,6 +966,15 @@ func _on_animal_died(animal: Animal, meat_added: int) -> void:
 		_hud.toast("Добыто: %s, мяса +%d" % [animal.data.display_name, meat_added])
 	else:
 		_hud.toast("Склад полон — мясо не сохранено")
+	# Блок 4: журнал охоты, опыт охотника, трофеи золотых зверей.
+	GameState.record_kill(animal.data.key, animal.golden)
+	var xp_gain := animal.data.meat_amount * 2 + 4
+	if animal.golden:
+		xp_gain += animal.data.meat_amount * 2 + 25
+		_hud.toast("ЗОЛОТОЙ ЗВЕРЬ! Двойное мясо, запись в журнале деревни", 4.5)
+	var new_lvl := GameState.add_xp(xp_gain)
+	if new_lvl > 0:
+		_hud.toast("Уровень охотника повышен: %d! Улучшения оружия — в магазине (B)" % new_lvl, 5.0)
 	_animals.erase(animal)
 	if _hero_deer == animal:
 		_hero_deer = null
@@ -980,6 +1003,26 @@ func _on_econ_action(text: String) -> void:
 		_hud.toast(text)
 	if _village_world != null:
 		_village_world.refresh()
+
+
+## Собака-ищейка (блок 4): после покупки (сигнал UI) и при старте с сейвом.
+func _spawn_dog_if_owned() -> void:
+	if not GameState.has_dog or _dog != null:
+		return
+	_dog = Dog.new()
+	_dog.name = "Dog"
+	add_child(_dog)
+	_dog.setup(_player, self)
+	_dog.found_wounded.connect(_on_dog_found)
+	if _hud != null:
+		_hud.toast("Собака с вами: находит раненую добычу и лает на неё", 4.0)
+
+
+func _on_dog_found(_pos: Vector3) -> void:
+	if _state != UiState.PLAYING:
+		return
+	_hud.toast("Собака нашла раненого зверя! Жёлтая метка — на миникарте")
+	_hud.set_hint("Собака нашла раненого зверя — следуйте на лай")
 
 
 func _on_car_purchased() -> void:

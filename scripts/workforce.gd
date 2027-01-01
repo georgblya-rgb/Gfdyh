@@ -9,7 +9,7 @@ signal event(text: String)
 signal job_finished(recipe_key: String, count: int)
 signal job_blocked_changed(blocked: bool)
 
-const SELLER_GOODS: Array[String] = ["sausage", "smoked", "dried", "honey"]
+const SELLER_GOODS: Array[String] = ["sausage", "smoked", "dried", "honey", "stew"]
 
 var blocked: bool = false
 var unpaid: bool = false
@@ -48,7 +48,7 @@ func start_recipe(key: String) -> Dictionary:
 	blocked = false
 	job_blocked_changed.emit(false)
 	GameState.take_items(recipe["in"])
-	GameState.job = {"key": key, "left": float(recipe["time"])}
+	GameState.job = {"key": key, "left": float(recipe["time"]) / GameState.factory_speed_mult()} ## блок 4: ускорение завода
 	GameState.save()
 	return {"ok": true, "reason": ""}
 
@@ -119,7 +119,7 @@ func _tick_factory(delta: float) -> void:
 		GameState.job = {}
 		GameState.save()
 		return
-	var yield_count := int(recipe["yield"])
+	var yield_count := int(recipe["yield"]) + GameState.factory_yield_bonus() ## блок 4: +1 шт. с улучшения
 	if GameState.free_space() < yield_count:
 		if not blocked:
 			blocked = true

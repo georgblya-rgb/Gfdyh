@@ -9,6 +9,7 @@ signal closed
 signal action_performed(text: String)
 signal weapon_equip_requested(key: String)
 signal car_purchase_requested
+signal dog_purchase_requested
 signal reset_requested
 
 const RES_FONT := "res://assets/fonts/Montserrat-Regular.ttf"
@@ -171,6 +172,52 @@ func render_shop() -> void:
 	car_card["hbox"].add_child(car_btn)
 	_shop_body.add_child(car_card["card"])
 
+	_shop_body.add_child(_section("Помощник"))
+	var dog_card := _card_row("Собака-ищейка", "Находит раненую добычу в лесу и бежит к ней")
+	var dog_btn := _button("")
+	dog_btn.custom_minimum_size = Vector2(200, 52)
+	if GameState.has_dog:
+		dog_btn.text = "Ваш помощник"
+		dog_btn.disabled = true
+	else:
+		dog_btn.text = "Купить %d$" % GameState.DOG_PRICE
+		dog_btn.disabled = GameState.money < GameState.DOG_PRICE
+		dog_btn.pressed.connect(_buy_dog)
+	dog_card["hbox"].add_child(dog_btn)
+	_shop_body.add_child(dog_card["card"])
+
+	# Улучшения оружия по уровню охотника (блок 4)
+	_shop_body.add_child(_section("Улучшения оружия · уровень охотника %d" % GameState.hunter_level))
+	for key in GameState.WEAPON_KEYS:
+		if not GameState.owns_weapon(key):
+			continue
+		var tier := GameState.weapon_tier(key)
+		var wdata := _load_weapon_data(key)
+		var tname := "без улучшений"
+		if tier == 1:
+			tname = "улучшение I"
+		elif tier >= 2:
+			tname = "улучшение II (макс)"
+		var bonus := tier * (2 if key == "sniper" else 1)
+		var ucard := _card_row(wdata.display_name, "%s • урон +%d, разброс меньше, перезарядка быстрее" % [tname, bonus])
+		var ub := _button("")
+		ub.custom_minimum_size = Vector2(230, 52)
+		if tier >= 2:
+			ub.text = "Максимум"
+			ub.disabled = true
+		else:
+			var need_lvl: int = GameState.WEAPON_UPGRADE_LEVELS[tier]
+			var cost: int = GameState.WEAPON_UPGRADE_COSTS[tier]
+			if GameState.hunter_level < need_lvl:
+				ub.text = "Нужен уровень %d" % need_lvl
+				ub.disabled = true
+			else:
+				ub.text = "Улучшить %d$" % cost
+				ub.disabled = GameState.money < cost
+				ub.pressed.connect(_buy_upgrade.bind(key))
+		ucard["hbox"].add_child(ub)
+		_shop_body.add_child(ucard["card"])
+
 
 func _sell_one(key: String) -> void:
 	var gained := GameState.sell_item(key, int(GameState.stock.get(key, 0)))
@@ -307,7 +354,45 @@ func render_village() -> void:
 			ab.pressed.connect(_set_auto_recipe.bind(key))
 			auto_row.add_child(ab)
 		_village_body.add_child(auto_row)
+		# Улучшение завода (блок 4)
+		var fl := GameState.factory_level
+		var fdesc := "Готовит на %d%% быстрее" % (int(GameState.factory_speed_mult() * 100.0) - 100)
+		if GameState.factory_yield_bonus() > 0:
+			fdesc += ", выход +1 шт."
+		var fcard := _card_row("Завод, уровень %d" % (fl + 1), fdesc)
+		var fb := _button("")
+		fb.custom_minimum_size = Vector2(240, 52)
+		if fl >= 2:
+			fb.text = "Максимум"
+			fb.disabled = true
+		else:
+			var fcost: int = GameState.FACTORY_UPGRADE_COSTS[fl]
+			fb.text = "Улучшить завод, %d$" % fcost
+			fb.disabled = GameState.money < fcost
+			fb.pressed.connect(_upgrade_factory)
+		fcard["hbox"].add_child(fb)
+		_village_body.add_child(fcard["card"])
 		_update_job_widgets()
+
+	# Дневные заказы (блок 4)
+	GameState.ensure_orders()
+	_village_body.add_child(_section("Заказы на сегодня (день %d)" % GameState.day))
+	for oi in GameState.orders.size():
+		var o: Dictionary = GameState.orders[oi]
+		var oitem := String(o["item"])
+		var have_o := int(GameState.stock.get(oitem, 0))
+		var oc := _card_row("%s ×%d (у вас %d)" % [String(GameState.ITEM_NAMES.get(oitem, oitem)), int(o["count"]), have_o], "Награда %d$ и +12 опыта" % int(o["reward"]))
+		var ob := _button("")
+		ob.custom_minimum_size = Vector2(180, 52)
+		if bool(o.get("done", false)):
+			ob.text = "Сдано"
+			ob.disabled = true
+		else:
+			ob.text = "Сдать"
+			ob.disabled = have_o < int(o["count"])
+			ob.pressed.connect(_fulfill_order.bind(oi))
+		oc["hbox"].add_child(ob)
+		_village_body.add_child(oc["card"])
 
 	# Участки и дома
 	_village_body.add_child(_section("Участки"))
@@ -336,6 +421,14 @@ func render_village() -> void:
 		card["hbox"].add_child(b)
 		_village_body.add_child(card["card"])
 
+	# Журнал охоты (блок 4)
+	_village_body.add_child(_section("Журнал охоты · уровень %d (опыта %d/%d)" % [GameState.hunter_level, GameState.hunter_xp, GameState.xp_to_next_level()]))
+	var species_ru := {"rabbit": "Зайцы", "deer": "Олени", "boar": "Кабаны", "bear": "Медведи"}
+	for sp in ["rabbit", "deer", "boar", "bear"]:
+		var e: Dictionary = GameState.journal.get(sp, {"kills": 0, "golden": 0})
+		_village_body.add_child(_muted_label("%s: добыто %d, золотых %d" % [String(species_ru[sp]), int(e.get("kills", 0)), int(e.get("golden", 0))]))
+	_village_body.add_child(_muted_label("Трофеев (золотых зверей): %d" % GameState.trophies.size()))
+
 	# Рабочие
 	_village_body.add_child(_section("Рабочие"))
 	for key in GameState.WORKER_KEYS:
@@ -356,6 +449,43 @@ func render_village() -> void:
 		fire_btn.pressed.connect(_fire.bind(key))
 		card["hbox"].add_child(fire_btn)
 		_village_body.add_child(card["card"])
+
+
+func _buy_dog() -> void:
+	var r := GameState.buy_dog()
+	if bool(r.get("ok", false)):
+		action_performed.emit("Собака теперь с вами и ищет раненую добычу")
+		dog_purchase_requested.emit()
+	else:
+		action_performed.emit("Не удалось купить собаку: " + _reason_text(String(r.get("reason", ""))))
+	render_shop()
+
+
+func _buy_upgrade(key: String) -> void:
+	var r := GameState.buy_weapon_upgrade(key)
+	if bool(r.get("ok", false)):
+		action_performed.emit("Оружие улучшено до тира %d" % int(r.get("tier", 0)))
+	else:
+		action_performed.emit("Не удалось улучшить: " + _reason_text(String(r.get("reason", ""))))
+	render_shop()
+
+
+func _upgrade_factory() -> void:
+	var r := GameState.buy_factory_upgrade()
+	if bool(r.get("ok", false)):
+		action_performed.emit("Завод улучшен до уровня %d" % (int(r.get("level", 0)) + 1))
+	else:
+		action_performed.emit("Не удалось улучшить завод: " + _reason_text(String(r.get("reason", ""))))
+	render_village()
+
+
+func _fulfill_order(index: int) -> void:
+	var r := GameState.fulfill_order(index)
+	if bool(r.get("ok", false)):
+		action_performed.emit("Заказ сдан: +%d$, +12 опыта" % int(r.get("reward", 0)))
+	else:
+		action_performed.emit("Не удалось сдать заказ: " + _reason_text(String(r.get("reason", ""))))
+	render_village()
 
 
 func _update_job_widgets() -> void:
@@ -463,6 +593,16 @@ func _reason_text(reason: String) -> String:
 			return "Нет мест для рабочих — постройте дом"
 		"built":
 			return "Завод уже построен"
+		"level":
+			return "Нужен более высокий уровень охотника"
+		"done":
+			return "Заказ уже сдан"
+		"owned":
+			return "Уже куплено"
+		"index":
+			return "Заказа больше нет"
+		"type":
+			return "Неизвестный предмет"
 		_:
 			return "Не удалось выполнить действие"
 

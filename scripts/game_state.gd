@@ -10,10 +10,12 @@ signal stock_changed
 signal ammo_changed
 
 const SAVE_PATH := "user://hunt3d_save.json"
-const SAVE_VERSION := 1
+## Формат сейва v2 (ночная доработка): прогрессия/заказы/журнал/собака.
+## v1-загрузки мигрируют молча: новых полей нет в файле — берутся дефолты.
+const SAVE_VERSION := 2
 const DAY_LENGTH := 300.0
 const WEAPON_KEYS: Array[String] = ["rifle", "shotgun", "sniper"]
-const ITEM_KEYS: Array[String] = ["meat", "salt", "berries", "mushrooms", "honey", "sausage", "smoked", "dried"]
+const ITEM_KEYS: Array[String] = ["meat", "salt", "berries", "mushrooms", "honey", "sausage", "smoked", "dried", "stew"]
 const ITEM_NAMES := {
 	"meat": "Мясо",
 	"salt": "Соль",
@@ -23,6 +25,7 @@ const ITEM_NAMES := {
 	"sausage": "Колбаса",
 	"smoked": "Копчёности",
 	"dried": "Сыровяленое мясо",
+	"stew": "Рагу",
 }
 const ITEM_PRICES := {
 	"meat": 30,
@@ -33,11 +36,12 @@ const ITEM_PRICES := {
 	"sausage": 75,
 	"smoked": 110,
 	"dried": 130,
+	"stew": 95,
 }
 const WAREHOUSE_BASE := 20
 const WAREHOUSE_ADD := 10
 const WAREHOUSE_MAX_LEVEL := 3
-const RECIPES: Array[String] = ["sausage", "smoked", "dried"]
+const RECIPES: Array[String] = ["sausage", "smoked", "dried", "stew"]
 const WORKER_KEYS: Array[String] = ["hunter", "butcher", "seller"]
 ## Дома по уровням 1..3 (индекс = уровень-1): цена и места для рабочих.
 const HOUSE_TYPES: Array = [
@@ -48,11 +52,31 @@ const HOUSE_TYPES: Array = [
 const WAREHOUSE_COSTS: Array[int] = [400, 800, 1200]
 const WORKSHOP_PRICE := 1800
 const CAR_PRICE := 2400
+## --- блок 4 (прогрессия): цены и пороги
+const DOG_PRICE := 600
+const WEAPON_UPGRADE_COSTS: Array[int] = [600, 1200]
+## Уровень охотника, открывающий тиры улучшений 1 и 2.
+const WEAPON_UPGRADE_LEVELS: Array[int] = [2, 4]
+const FACTORY_UPGRADE_COSTS: Array[int] = [1200, 2400]
+## Шаблоны дневных заказов: товар -> надо штук, награда $.
+const ORDER_TEMPLATES: Array = [
+	{"item": "meat", "count": 6, "reward": 230},
+	{"item": "meat", "count": 10, "reward": 350},
+	{"item": "berries", "count": 6, "reward": 90},
+	{"item": "mushrooms", "count": 4, "reward": 100},
+	{"item": "honey", "count": 2, "reward": 120},
+	{"item": "sausage", "count": 2, "reward": 210},
+	{"item": "smoked", "count": 2, "reward": 280},
+	{"item": "dried", "count": 2, "reward": 330},
+	{"item": "stew", "count": 2, "reward": 250},
+	{"item": "salt", "count": 4, "reward": 70},
+]
 ## Рецепты завода (старый код Ot): вход -> выход, время приготовления, с.
 const RECIPES_DATA := {
 	"sausage": {"name": "Колбаса", "in": {"meat": 2, "salt": 1}, "time": 20.0, "yield": 2},
 	"smoked": {"name": "Копчёности", "in": {"meat": 3, "salt": 2}, "time": 30.0, "yield": 2},
 	"dried": {"name": "Сыровяленое мясо", "in": {"meat": 2, "salt": 2}, "time": 45.0, "yield": 2},
+	"stew": {"name": "Рагу", "in": {"meat": 2, "berries": 1}, "time": 25.0, "yield": 2},
 }
 ## Рабочие (старый код Wt).
 const WORKER_DATA := {
@@ -77,6 +101,17 @@ var auto_recipe: String = "sausage"
 var day_clock: float = 0.0
 var day: int = 1
 var saved_at_unix: int = 0
+## --- блок 4: прогрессия охотника
+var hunter_level: int = 1
+var hunter_xp: int = 0 ## опыт внутри текущего уровня
+var weapon_upgrades: Dictionary = {} ## key -> {"tier": 0..2}
+var factory_level: int = 0 ## 0 — базовый завод, 1-2 — улучшения
+var has_dog: bool = false
+var journal: Dictionary = {} ## вид -> {"kills": n, "golden": n}
+var trophies: Array = [] ## [{species, day, golden}]
+var orders: Array = [] ## [{item, count, reward, done}] на orders_day
+var orders_day: int = 0
+var tutorial_done: bool = false
 ## Настройки (живут в том же сейве, чтобы не плодить файлы).
 var quality_mode: String = "auto" ## auto | low | medium | high
 var sound_enabled: bool = true
@@ -112,6 +147,17 @@ func _reset_defaults() -> void:
 	saved_at_unix = int(Time.get_unix_time_from_system())
 	quality_mode = "auto"
 	sound_enabled = true
+	# Блок 4: прогрессию сброс стирает полностью
+	hunter_level = 1
+	hunter_xp = 0
+	weapon_upgrades = {}
+	factory_level = 0
+	has_dog = false
+	journal = {}
+	trophies = []
+	orders = []
+	orders_day = 0
+	tutorial_done = false
 
 
 # ------------------------------------------------------------------ сейв
@@ -185,6 +231,39 @@ func load_save() -> void:
 		var q: Variant = raw_settings.get("quality_mode", "auto")
 		quality_mode = q if (q is String and ["auto", "low", "medium", "high"].has(q)) else "auto"
 		sound_enabled = raw_settings.get("sound_enabled", true) == true
+	# Блок 4 (миграция v1->v2): отсутствующие поля остаются дефолтными.
+	hunter_level = maxi(1, _to_nonneg(d.get("hunter_level", 1), 1))
+	hunter_xp = _to_nonneg(d.get("hunter_xp", 0), 0)
+	factory_level = clampi(_to_nonneg(d.get("factory_level", 0), 0), 0, 2)
+	has_dog = d.get("has_dog", false) == true
+	tutorial_done = d.get("tutorial_done", false) == true
+	weapon_upgrades = {}
+	var raw_up: Variant = d.get("weapon_upgrades", {})
+	if raw_up is Dictionary:
+		for k in WEAPON_KEYS:
+			var per: Variant = raw_up.get(k, null)
+			if per is Dictionary:
+				weapon_upgrades[k] = {"tier": clampi(_to_nonneg(per.get("tier", 0), 0), 0, 2)}
+	journal = {}
+	var raw_j: Variant = d.get("journal", {})
+	if raw_j is Dictionary:
+		for k in ["rabbit", "deer", "boar", "bear"]:
+			var e: Variant = raw_j.get(k, null)
+			if e is Dictionary:
+				journal[k] = {"kills": _to_nonneg(e.get("kills", 0), 0), "golden": _to_nonneg(e.get("golden", 0), 0)}
+	trophies = []
+	var raw_tr: Variant = d.get("trophies", [])
+	if raw_tr is Array:
+		for t in raw_tr:
+			if t is Dictionary and ["rabbit", "deer", "boar", "bear"].has(String(t.get("species", ""))):
+				trophies.append({"species": String(t["species"]), "day": _to_nonneg(t.get("day", day), day), "golden": t.get("golden", false) == true})
+	orders = []
+	var raw_o: Variant = d.get("orders", [])
+	if raw_o is Array:
+		for o in raw_o:
+			if o is Dictionary and ITEM_KEYS.has(String(o.get("item", ""))):
+				orders.append({"item": String(o["item"]), "count": clampi(_to_nonneg(o.get("count", 1), 1), 1, 20), "reward": _to_nonneg(o.get("reward", 0), 0), "done": o.get("done", false) == true})
+	orders_day = _to_nonneg(d.get("orders_day", 0), 0)
 
 
 func save() -> void:
@@ -208,6 +287,16 @@ func save() -> void:
 		"day_clock": day_clock,
 		"day": day,
 		"saved_at": saved_at_unix,
+		"hunter_level": hunter_level,
+		"hunter_xp": hunter_xp,
+		"weapon_upgrades": weapon_upgrades,
+		"factory_level": factory_level,
+		"has_dog": has_dog,
+		"journal": journal,
+		"trophies": trophies,
+		"orders": orders,
+		"orders_day": orders_day,
+		"tutorial_done": tutorial_done,
 		"settings": {
 			"quality_mode": quality_mode,
 			"sound_enabled": sound_enabled,
@@ -297,6 +386,7 @@ func sell_item(key: String, amount: int) -> int:
 	stock[key] = int(stock[key]) - n
 	var gained := n * int(ITEM_PRICES.get(key, 0))
 	money += gained
+	add_xp(gained / 60) ## блок 4: торговля качает уровень охотника
 	save()
 	stock_changed.emit()
 	money_changed.emit(money)
@@ -468,3 +558,127 @@ func fire_worker(key: String) -> Dictionary:
 	save()
 	village_changed.emit()
 	return {"ok": true, "reason": ""}
+
+# ------------------------------------------------- блок 4: прогрессия
+
+## Опыта до следующего уровня (сумма порогов не хранится — только внутриуровневый остаток).
+func xp_to_next_level() -> int:
+	return 80 + 60 * (hunter_level - 1)
+
+
+## Начислить опыт; возвращает новый уровень, если повышен, иначе 0.
+func add_xp(amount: int) -> int:
+	if amount <= 0:
+		return 0
+	hunter_xp += amount
+	var leveled := 0
+	while hunter_xp >= xp_to_next_level():
+		hunter_xp -= xp_to_next_level()
+		hunter_level += 1
+		leveled = hunter_level
+	if leveled > 0:
+		save()
+	return leveled
+
+
+## Журнал охоты: добыча по видам, золотые — в трофеи.
+func record_kill(species: String, is_golden: bool) -> void:
+	if not ["rabbit", "deer", "boar", "bear"].has(species):
+		return
+	var e: Dictionary = journal.get(species, {"kills": 0, "golden": 0})
+	e["kills"] = int(e["kills"]) + 1
+	if is_golden:
+		e["golden"] = int(e["golden"]) + 1
+		trophies.append({"species": species, "day": day, "golden": true})
+	journal[species] = e
+	save()
+
+
+func weapon_tier(key: String) -> int:
+	var per: Variant = weapon_upgrades.get(key, null)
+	if per is Dictionary:
+		return clampi(int((per as Dictionary).get("tier", 0)), 0, 2)
+	return 0
+
+
+## Улучшение оружия: тир 1 (уровень 2) и тир 2 (уровень 4).
+func buy_weapon_upgrade(key: String) -> Dictionary:
+	if not WEAPON_KEYS.has(key):
+		return {"ok": false, "reason": "type"}
+	var tier := weapon_tier(key)
+	if tier >= 2:
+		return {"ok": false, "reason": "max"}
+	if hunter_level < int(WEAPON_UPGRADE_LEVELS[tier]):
+		return {"ok": false, "reason": "level"}
+	if not spend(int(WEAPON_UPGRADE_COSTS[tier])):
+		return {"ok": false, "reason": "money"}
+	weapon_upgrades[key] = {"tier": tier + 1}
+	save()
+	return {"ok": true, "reason": "", "tier": tier + 1}
+
+
+## Завод работает быстрее с уровнем; выход +1 шт. со 2-го улучшения.
+func factory_speed_mult() -> float:
+	return 1.0 + 0.35 * float(factory_level)
+
+
+func factory_yield_bonus() -> int:
+	return 1 if factory_level >= 2 else 0
+
+
+func buy_factory_upgrade() -> Dictionary:
+	if not workshop_built:
+		return {"ok": false, "reason": "nobuild"}
+	if factory_level >= 2:
+		return {"ok": false, "reason": "max"}
+	if not spend(int(FACTORY_UPGRADE_COSTS[factory_level])):
+		return {"ok": false, "reason": "money"}
+	factory_level += 1
+	save()
+	village_changed.emit()
+	return {"ok": true, "reason": "", "level": factory_level}
+
+
+func buy_dog() -> Dictionary:
+	if has_dog:
+		return {"ok": false, "reason": "owned"}
+	if not spend(DOG_PRICE):
+		return {"ok": false, "reason": "money"}
+	has_dog = true
+	save()
+	return {"ok": true, "reason": ""}
+
+
+## Дневные заказы: 3 случайных из шаблонов, пересоздаются при смене дня.
+func ensure_orders() -> void:
+	if orders_day == day and not orders.is_empty():
+		return
+	orders_day = day
+	orders = []
+	var pool := ORDER_TEMPLATES.duplicate()
+	pool.shuffle()
+	for i in mini(3, pool.size()):
+		var t: Dictionary = pool[i]
+		orders.append({"item": String(t["item"]), "count": int(t["count"]), "reward": int(t["reward"]), "done": false})
+	save()
+
+
+## Сдать заказ с номером index: списывает товар, платит награду и +12 опыта.
+func fulfill_order(index: int) -> Dictionary:
+	ensure_orders()
+	if index < 0 or index >= orders.size():
+		return {"ok": false, "reason": "index"}
+	var o: Dictionary = orders[index]
+	if bool(o.get("done", false)):
+		return {"ok": false, "reason": "done"}
+	var need := {String(o["item"]): int(o["count"])}
+	if not has_items(need):
+		return {"ok": false, "reason": "items"}
+	take_items(need)
+	o["done"] = true
+	orders[index] = o
+	var reward := int(o["reward"])
+	add_money(reward)
+	add_xp(12)
+	save()
+	return {"ok": true, "reason": "", "reward": reward, "xp": 12}

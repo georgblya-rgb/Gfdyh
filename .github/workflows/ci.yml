@@ -33,12 +33,13 @@ jobs:
       - name: Unit tests
         run: |
           set -o pipefail
-          timeout 600 "$GODOT" --headless --path . res://tests/test_runner.tscn 2>&1 | tee tests.log
+          timeout -k 10s 420 "$GODOT" --headless --path . --quit-after 30000 res://tests/test_runner.tscn 2>&1 | tee tests.log
 
       - name: Bot (full cycle)
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
-          timeout 600 "$GODOT" --headless --path . res://tests/test_runner.tscn -- --bot 2>&1 | tee bot.log
+          timeout -k 10s 420 "$GODOT" --headless --path . --quit-after 30000 res://tests/test_runner.tscn -- --bot 2>&1 | tee bot.log
 
       - name: Fail on script errors in logs
         if: always()
@@ -47,6 +48,20 @@ jobs:
             echo "::error::Script errors found in logs"
             exit 1
           fi
+
+      - name: Log tails to job summary
+        if: always()
+        run: |
+          {
+            echo "## tests.log — tail"
+            tail -n 150 tests.log 2>/dev/null || echo "(нет файла)"
+            echo
+            echo "## bot.log — tail"
+            tail -n 100 bot.log 2>/dev/null || echo "(нет файла)"
+            echo
+            echo "## errors grep"
+            grep -E "SCRIPT ERROR|Parse Error|ERROR:|WATCHDOG" tests.log bot.log import.log 2>/dev/null | head -n 80 || true
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload logs
         if: always()
