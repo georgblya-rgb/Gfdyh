@@ -215,6 +215,33 @@ jobs:
           "$GODOT" --headless --path . --import 2>&1 | tail -n 5
           "$GODOT" --headless --path . --export-debug "Android" build/android/hunt3d-debug.apk 2>&1 | tee export-android.log
 
+      # Godot/GRADLE иногда отдаёт неподписанный APK (INSTALL_PARSE_FAILED_
+      # NO_CERTIFICATES у пользователя). Гарантируем подпись сами тем же
+      # тестовым debug-ключом: zipalign + apksigner, затем verify — если
+      # подпись битая, job покраснеет, а не уедет к пользователю.
+      - name: Sign APK + verify certificate
+        run: |
+          set -o pipefail
+          APK=build/android/hunt3d-debug.apk
+          ls -la "$APK"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
+          echo "build-tools: $BT"
+          if "$BT/apksigner" verify --print-certs "$APK" 2>&1 | tee sign-before.log; then
+            echo "APK already signed by Godot export"
+          else
+            echo "APK unsigned after export - signing with test debug key"
+          fi
+          "$BT/zipalign" -f 4 "$APK" build/android/hunt3d-aligned.apk
+          "$BT/apksigner" sign --ks /tmp/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out build/android/Ohota3D.apk build/android/hunt3d-aligned.apk
+          "$BT/apksigner" verify --print-certs build/android/Ohota3D.apk | tee sign-after.log
+          {
+            echo "## APK подпись проверена"
+            echo '```'
+            cat sign-after.log
+            sha256sum build/android/Ohota3D.apk
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Export log diagnostics
         if: always()
         run: |
@@ -245,14 +272,21 @@ jobs:
           mkdir -p build/windows
           "$GODOT" --headless --path . --export-release "Windows Desktop" build/windows/Ohota3D.exe 2>&1 | tee export-windows.log
 
+      - name: Stage artifact flat (APK + EXE + README)
+        if: always()
+        run: |
+          mkdir -p build/stage
+          [ -f build/android/Ohota3D.apk ] && cp build/android/Ohota3D.apk build/stage/Ohota3D.apk || true
+          [ -f build/windows/Ohota3D.exe ] && cp build/windows/Ohota3D.exe build/stage/Ohota3D.exe || true
+          printf '%s\n' "Ohota3D.apk  - ANDROID: install this file on the phone." "Ohota3D.exe - WINDOWS PC only, does NOT install on Android." "APK is signed with the stable test debug key; installs over the previous build." > build/stage/README.txt
+          ls -la build/stage
+
       - name: Upload builds
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: builds-${{ github.run_number }}
-          path: |
-            build/android/hunt3d-debug.apk
-            build/windows/Ohota3D.exe
+          path: build/stage/
           if-no-files-found: ignore
           retention-days: 30
 
