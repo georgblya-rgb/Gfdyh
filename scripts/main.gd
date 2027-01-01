@@ -253,6 +253,7 @@ func _ready() -> void:
 		_hud.show_start()
 		if FeatureFlags.safe_mode:
 			_hud.toast("Безопасный режим после сбоя: упрощённая графика", 6.0)
+		if FeatureFlags.safe_mode or FeatureFlags.any_off():
 			_hud.set_start_note(FeatureFlags.boot_tail(6))
 		Sfx.set_music(true)
 	else:

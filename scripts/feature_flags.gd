@@ -62,6 +62,13 @@ static func apply_all() -> void:
 		ambient_particles, blood_burst, color_moods, animal_models, prev])
 
 
+## Хоть один тяжёлый флаг выключен — показываем boot_tail на старте
+## (диагностические сборки: лог должен быть виден без проводника).
+static func any_off() -> bool:
+	return not (pbr and terrain_noise and glow and volumetric and light_shafts
+		and ambient_particles and blood_burst and color_moods and animal_models)
+
+
 static func _set_key(k: String, v: bool) -> void:
 	match k:
 		"pbr":

@@ -436,7 +436,13 @@ jobs:
           set -o pipefail
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager "emulator" "system-images;android-34;default;x86_64" 2>&1 | tail -n 3
-          echo no | avdmanager create avd -n test -k "system-images;android-34;default;x86_64" -d pixel_6 2>&1 | tail -n 3 || echo no | avdmanager create avd -n test -k "system-images;android-34;default;x86_64" 2>&1 | tail -n 3
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          if ! avdmanager list avd 2>/dev/null | grep -q "Name: test"; then
+            printf "no\n" | avdmanager create avd -n test -k "system-images;android-34;default;x86_64" 2>&1 | tail -n 5 || true
+          fi
+          echo "== avds:"; avdmanager list avd 2>&1 | head -n 12
+          ls "$ANDROID_AVD_HOME" || true
           export PATH="$PATH:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools"
           EMU="$ANDROID_HOME/emulator/emulator"
           [ -x "$EMU" ] || EMU="$(command -v emulator || true)"
