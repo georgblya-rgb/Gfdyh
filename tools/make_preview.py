@@ -48,6 +48,8 @@ def height_at(x, z):
     flat = 0.0
     flat = max(flat, flatten((x, z), VILLAGE, 20.0, 34.0))
     flat = max(flat, flatten((x, z), CAMP, 9.0, 17.0))
+    flat = max(flat, flatten((x, z), (-14.0, -84.0), 11.0, 19.0))
+    flat = max(flat, flatten((x, z), (15.0, -68.0), 8.0, 15.0))
     if -62.0 < z < 38.0:
         pd = abs(x - path_x(z))
         flat = max(flat, (1.0 - smoothstep(2.5, 7.0, pd)) * 0.8)

@@ -227,11 +227,106 @@ func _cyl(parent: Node3D, r_top: float, r_bot: float, h: float, pos: Vector3, ma
 	return mi
 
 
+## Настоящий .glb ствола: длина у Quaternius-моделей идёт по +X
+## (ствол — в +X, проверено по геометрии файлов), поэтому holder
+## поворачиваем на +90° вокруг Y: +X -> -Z (куда смотрит игрок).
+func _build_external_viewmodel() -> bool:
+	if data == null:
+		return false
+	var path := "res://assets/models/weapons/%s.glb" % data.key
+	if not ResourceLoader.exists(path):
+		return false
+	var res := ResourceLoader.load(path) as PackedScene
+	if res == null:
+		return false
+	var inst := res.instantiate()
+	if not (inst is Node3D):
+		inst.queue_free()
+		return false
+	var model := inst as Node3D
+	var targets := {"rifle": 0.95, "shotgun": 0.95, "sniper": 1.20}
+	var target_len: float = targets.get(data.key, 0.95)
+	var holder := Node3D.new()
+	holder.name = "ExtModel"
+	holder.rotation.y = PI * 0.5
+	_view_model.add_child(holder)
+	holder.add_child(model)
+	var aabb := ModelFitter.combined_aabb(model)
+	if aabb.size.x < 0.01:
+		holder.queue_free()
+		return false
+	var s := target_len / aabb.size.x
+	model.scale = Vector3.ONE * s
+	var center := aabb.get_center()
+	model.position = Vector3(-center.x, -center.y, -center.z) * s
+	ModelFitter.disable_shadows(model)
+	_make_viewmodel_on_top(model)
+	_muzzle = Marker3D.new()
+	_muzzle.name = "Muzzle"
+	_muzzle.position = Vector3(0, 0.02, -target_len * 0.5)
+	_view_model.add_child(_muzzle)
+	return true
+
+
+func _make_viewmodel_on_top(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			for i in mi.mesh.get_surface_count():
+				var mat := mi.get_surface_override_material(i)
+				if mat == null:
+					mat = mi.mesh.surface_get_material(i)
+				if mat is BaseMaterial3D:
+					var dup := (mat as BaseMaterial3D).duplicate() as BaseMaterial3D
+					dup.no_depth_test = true
+					dup.render_priority = 5
+					mi.set_surface_override_material(i, dup)
+	for child in node.get_children():
+		_make_viewmodel_on_top(child)
+
+
+func _build_flash_equipment() -> void:
+	# Вспышка выстрела (квад с текстурой, материал не зависит от света).
+	var flash_mesh := QuadMesh.new()
+	flash_mesh.size = Vector2(0.36, 0.36)
+	var flash_mat := StandardMaterial3D.new()
+	var flash_tex := _load_tex("res://assets/textures/muzzle_flash.png")
+	if flash_tex != null:
+		flash_mat.albedo_texture = flash_tex
+	flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	flash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	flash_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	flash_mat.no_depth_test = true
+	flash_mat.render_priority = 10
+	_flash = MeshInstance3D.new()
+	_flash.name = "MuzzleFlash"
+	_flash.mesh = flash_mesh
+	_flash.material_override = flash_mat
+	var mp := _muzzle.position if _muzzle != null else Vector3.ZERO
+	_flash.position = mp + Vector3(0, 0, -0.04)
+	_flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_flash.visible = false
+	_view_model.add_child(_flash)
+
+	_flash_light = OmniLight3D.new()
+	_flash_light.name = "MuzzleLight"
+	_flash_light.position = mp
+	_flash_light.light_color = Color(1.0, 0.70, 0.35)
+	_flash_light.light_energy = 0.0
+	_flash_light.omni_range = 7.0
+	_flash_light.omni_attenuation = 1.5
+	_flash_light.shadow_enabled = false
+	_view_model.add_child(_flash_light)
+
+
 func _build_view_model() -> void:
 	_view_model = Node3D.new()
 	_view_model.name = "ViewModel"
 	_view_model.position = BASE_POS
 	add_child(_view_model)
+	if _build_external_viewmodel():
+		_build_flash_equipment()
+		return
 
 	var metal := _mat(Color(0.16, 0.17, 0.18), 0.45, null, 0.85)
 	var metal_dark := _mat(Color(0.10, 0.10, 0.11), 0.55, null, 0.7)
@@ -272,33 +367,4 @@ func _build_view_model() -> void:
 	_muzzle.position = Vector3(0, 0.035, tip_z - 0.03)
 	_view_model.add_child(_muzzle)
 
-	# Вспышка выстрела (квад с текстурой, материал не зависит от света).
-	var flash_mesh := QuadMesh.new()
-	flash_mesh.size = Vector2(0.36, 0.36)
-	var flash_mat := StandardMaterial3D.new()
-	var flash_tex := _load_tex("res://assets/textures/muzzle_flash.png")
-	if flash_tex != null:
-		flash_mat.albedo_texture = flash_tex
-	flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	flash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	flash_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	flash_mat.no_depth_test = true
-	flash_mat.render_priority = 10
-	_flash = MeshInstance3D.new()
-	_flash.name = "MuzzleFlash"
-	_flash.mesh = flash_mesh
-	_flash.material_override = flash_mat
-	_flash.position = _muzzle.position + Vector3(0, 0, -0.04)
-	_flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_flash.visible = false
-	_view_model.add_child(_flash)
-
-	_flash_light = OmniLight3D.new()
-	_flash_light.name = "MuzzleLight"
-	_flash_light.position = _muzzle.position
-	_flash_light.light_color = Color(1.0, 0.70, 0.35)
-	_flash_light.light_energy = 0.0
-	_flash_light.omni_range = 7.0
-	_flash_light.omni_attenuation = 1.5
-	_flash_light.shadow_enabled = false
-	_view_model.add_child(_flash_light)
+	_build_flash_equipment()

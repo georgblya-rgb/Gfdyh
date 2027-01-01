@@ -34,6 +34,8 @@ var _ear_flick_time: float = 0.0
 var _photo_hold: bool = false
 var _rng := RandomNumberGenerator.new()
 
+var _external: bool = false
+var _anim_player: AnimationPlayer
 var _rig: Node3D
 var _neck: Node3D
 var _head: Node3D
@@ -57,12 +59,26 @@ func setup(p_data: AnimalData, player: Node3D, home_center: Vector3) -> void:
 	var cs := CollisionShape3D.new()
 	cs.name = "Body"
 	var cap := CapsuleShape3D.new()
-	cap.radius = 0.42
-	cap.height = 1.9
+	match data.key:
+		"rabbit":
+			cap.radius = 0.22
+			cap.height = 0.75
+			cs.position = Vector3(0, 0.38, 0)
+		"boar":
+			cap.radius = 0.50
+			cap.height = 1.7
+			cs.position = Vector3(0, 0.85, 0)
+		"bear":
+			cap.radius = 0.62
+			cap.height = 2.3
+			cs.position = Vector3(0, 1.15, 0)
+		_:
+			cap.radius = 0.42
+			cap.height = 1.9
+			cs.position = Vector3(0, 0.95, 0)
 	cs.shape = cap
-	cs.position = Vector3(0, 0.95, 0)
 	add_child(cs)
-	_build_placeholder_deer()
+	_build_model_dispatch()
 	add_to_group("animals")
 	_enter_state(State.GRAZE)
 
@@ -90,6 +106,7 @@ func _enter_state(s: State) -> void:
 			_state_duration = 30.0
 		State.DEAD:
 			_state_duration = 0.0
+	_play_state_animation()
 
 
 func _physics_process(delta: float) -> void:
@@ -97,7 +114,8 @@ func _physics_process(delta: float) -> void:
 	if state == State.DEAD:
 		_dead_time += delta
 		if _rig != null:
-			_rig.rotation.z = lerpf(_rig.rotation.z, 1.25, minf(1.0, delta * 4.0))
+			if not _external:
+				_rig.rotation.z = lerpf(_rig.rotation.z, 1.25, minf(1.0, delta * 4.0))
 			if _dead_time > 2.2:
 				_rig.position.y -= delta * 0.5
 		if _dead_time > 3.4:
@@ -244,6 +262,7 @@ func take_damage(amount: int) -> bool:
 		_state_time = 0.0
 		_dead_time = 0.0
 		velocity = Vector3.ZERO
+		_play_state_animation()
 		var added := GameState.add_item("meat", data.meat_amount)
 		if _voice != null and Sfx.enabled:
 			_voice.stream = Sfx.kill_stream
@@ -261,6 +280,8 @@ func take_damage(amount: int) -> bool:
 # ------------------------------------------------------------- анимация
 
 func _animate(delta: float, hspeed: float) -> void:
+	if _external:
+		return # анимациями управляет AnimationPlayer настоящего .glb
 	var speed_frac := 0.0
 	if data != null:
 		speed_frac = clampf(hspeed / maxf(data.speed, 0.01), 0.0, 1.0)
@@ -326,6 +347,235 @@ func _animate(delta: float, hspeed: float) -> void:
 		var wag_speed := 9.0 if state == State.FLEE else 2.5
 		var wag_amp := 0.5 if state == State.FLEE else 0.15
 		_tail.rotation.y = sin(_now * wag_speed) * wag_amp
+
+
+# --------------------------------- настоящая модель (.glb) или заглушка
+
+func _build_model_dispatch() -> void:
+	var path := "res://assets/models/animals/%s.glb" % data.key
+	if ResourceLoader.exists(path) and _build_external(path):
+		return
+	_external = false
+	match data.key:
+		"rabbit":
+			_build_placeholder_rabbit()
+		"boar":
+			_build_placeholder_boar()
+		"bear":
+			_build_placeholder_bear()
+		_:
+			_build_placeholder_deer()
+
+
+func _find_anim_player(node: Node) -> AnimationPlayer:
+	if node is AnimationPlayer:
+		return node as AnimationPlayer
+	for child in node.get_children():
+		var found := _find_anim_player(child)
+		if found != null:
+			return found
+	return null
+
+
+func _build_external(path: String) -> bool:
+	var res := ResourceLoader.load(path) as PackedScene
+	if res == null:
+		return false
+	var inst := res.instantiate()
+	if not (inst is Node3D):
+		inst.queue_free()
+		return false
+	_rig = inst as Node3D
+	_rig.name = "Rig_GLB"
+	add_child(_rig)
+	_anim_player = _find_anim_player(_rig)
+	_external = true
+	_voice = AudioStreamPlayer3D.new()
+	_voice.name = "Voice"
+	_voice.position = Vector3(0, 1.2, 0)
+	_voice.max_distance = 55.0
+	_voice.volume_db = -5.0
+	add_child(_voice)
+	return true
+
+
+func _find_animation(keywords: Array) -> String:
+	if _anim_player == null:
+		return ""
+	for a in _anim_player.get_animation_list():
+		var s := String(a).to_lower()
+		for kw in keywords:
+			if s.contains(kw):
+				return String(a)
+	return ""
+
+
+func _play_state_animation() -> void:
+	if not _external or _anim_player == null:
+		return
+	var keywords: Array = ["idle"]
+	match state:
+		State.GRAZE:
+			keywords = ["eat", "graze", "feed", "idle"]
+		State.WALK:
+			keywords = ["walk"]
+		State.ALERT:
+			keywords = ["alert", "watch", "idle"]
+		State.FLEE, State.ATTACK:
+			keywords = ["run", "attack", "sprint", "walk"]
+		State.DEAD:
+			keywords = ["death", "die", "dead"]
+	var anim_name := _find_animation(keywords)
+	if anim_name != "" and _anim_player.current_animation != anim_name:
+		_anim_player.play(anim_name)
+
+
+func _add_voice_and_label(text: String, label_y: float) -> void:
+	var label := Label3D.new()
+	label.name = "PlaceholderLabel"
+	label.text = text
+	label.font_size = 80
+	label.pixel_size = 0.0035
+	label.modulate = Color(1.0, 0.82, 0.35)
+	label.outline_size = 10
+	label.outline_modulate = Color(0, 0, 0, 0.85)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.position = Vector3(0, label_y, 0)
+	label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_rig.add_child(label)
+	_voice = AudioStreamPlayer3D.new()
+	_voice.name = "Voice"
+	_voice.position = Vector3(0, 1.0, 0)
+	_voice.max_distance = 55.0
+	_voice.volume_db = -5.0
+	add_child(_voice)
+
+
+## Общий четвероногий каркас заглушек: пивоты ног/шеи/головы/ушей/хвоста
+## те же, что у оленя, поэтому _animate() работает для всех видов.
+func _build_quadruped(cfg: Dictionary) -> void:
+	var coat := _mat(cfg["coat"])
+	var coat_dark := _mat(cfg["coat_dark"])
+	var face := _mat(cfg["face"])
+	var tan: Color = cfg["tan"]
+	var tan_mat := _mat(tan)
+	var dark := _mat(Color(0.16, 0.12, 0.09), 0.6)
+	var eye_mat := _mat(Color(0.07, 0.06, 0.05), 0.25)
+	var body_size: Vector3 = cfg["body_size"]
+	var body_y: float = cfg["body_y"]
+	var head_size: Vector3 = cfg["head_size"]
+	var snout_size: Vector3 = cfg["snout_size"]
+	var ear_size: Vector3 = cfg["ear_size"]
+	var leg_r: float = cfg["leg_r"]
+	var leg_len: float = cfg["leg_len"]
+
+	_rig = Node3D.new()
+	_rig.name = "Rig_PLACEHOLDER"
+	add_child(_rig)
+
+	_box(_rig, body_size, Vector3(0, body_y, 0), coat)
+	_sphere(_rig, body_size.y * 0.55, Vector3(0, body_y, -body_size.z * 0.36), coat, Vector3(body_size.x / body_size.y, 1.0, 1.0))
+	_sphere(_rig, body_size.y * 0.55, Vector3(0, body_y + 0.04, body_size.z * 0.38), coat, Vector3(body_size.x / body_size.y, 1.05, 1.0))
+	if cfg.has("hump"):
+		_sphere(_rig, body_size.y * 0.42, Vector3(0, body_y + body_size.y * 0.42, -body_size.z * 0.26), coat_dark, Vector3(0.9, 0.8, 1.1))
+	if cfg.has("mane"):
+		_box(_rig, Vector3(0.10, 0.20, body_size.z * 0.75), Vector3(0, body_y + body_size.y * 0.55, body_size.z * 0.05), coat_dark)
+
+	_neck = Node3D.new()
+	_neck.name = "NeckPivot"
+	_neck.position = Vector3(0, body_y + body_size.y * 0.12, -body_size.z * 0.42)
+	_rig.add_child(_neck)
+	var neck_h: float = cfg["neck_h"]
+	_box(_neck, Vector3(body_size.x * 0.45, neck_h, body_size.z * 0.24), Vector3(0, neck_h * 0.26, -body_size.z * 0.07), coat, Vector3(-0.35, 0, 0))
+
+	_head = Node3D.new()
+	_head.name = "HeadPivot"
+	_head.position = Vector3(0, neck_h * 0.56, -body_size.z * 0.22)
+	_neck.add_child(_head)
+	_box(_head, head_size, Vector3(0, 0.03, -0.04), face)
+	_box(_head, snout_size, Vector3(0, -0.04, -head_size.z * 0.5 - snout_size.z * 0.32), tan_mat)
+	_box(_head, Vector3(snout_size.x * 0.55, snout_size.y * 0.4, 0.05), Vector3(0, -0.02, -head_size.z * 0.5 - snout_size.z * 0.66), dark)
+	var eye_r := head_size.y * 0.11
+	_sphere(_head, eye_r, Vector3(-head_size.x * 0.52, head_size.y * 0.18, -head_size.z * 0.38), eye_mat)
+	_sphere(_head, eye_r, Vector3(head_size.x * 0.52, head_size.y * 0.18, -head_size.z * 0.38), eye_mat)
+	if cfg.has("tusks"):
+		var tusk_mat := _mat(Color(0.92, 0.88, 0.78), 0.5)
+		for side in [-1.0, 1.0]:
+			_cyl(_head, 0.012, 0.030, 0.20, Vector3(side * snout_size.x * 0.42, -snout_size.y * 0.30, -head_size.z * 0.5 - snout_size.z * 0.62), tusk_mat, Vector3(-1.1, 0, side * 0.35))
+
+	_ear_l = Node3D.new()
+	_ear_l.name = "EarPivotL"
+	_ear_l.position = Vector3(-head_size.x * 0.55, head_size.y * 0.48, 0.02)
+	_ear_l.rotation.z = 0.55 if not cfg.has("long_ears") else 0.12
+	_head.add_child(_ear_l)
+	_box(_ear_l, ear_size, Vector3(-ear_size.x * 0.3, ear_size.y * 0.5, 0), tan_mat)
+	_ear_r = Node3D.new()
+	_ear_r.name = "EarPivotR"
+	_ear_r.position = Vector3(head_size.x * 0.55, head_size.y * 0.48, 0.02)
+	_ear_r.rotation.z = -0.55 if not cfg.has("long_ears") else -0.12
+	_head.add_child(_ear_r)
+	_box(_ear_r, ear_size, Vector3(ear_size.x * 0.3, ear_size.y * 0.5, 0), tan_mat)
+
+	_legs.clear()
+	var leg_y := body_y - body_size.y * 0.20
+	var leg_positions := [
+		Vector3(-body_size.x * 0.36, leg_y, -body_size.z * 0.36),
+		Vector3(body_size.x * 0.36, leg_y, -body_size.z * 0.36),
+		Vector3(-body_size.x * 0.37, leg_y, body_size.z * 0.37),
+		Vector3(body_size.x * 0.37, leg_y, body_size.z * 0.37),
+	]
+	for lp in leg_positions:
+		var pivot := Node3D.new()
+		pivot.name = "LegPivot"
+		pivot.position = lp
+		_rig.add_child(pivot)
+		_cyl(pivot, leg_r * 0.85, leg_r * 0.6, leg_len, Vector3(0, -leg_len * 0.5 + 0.03, 0), coat_dark)
+		_cyl(pivot, leg_r * 0.65, leg_r * 0.7, 0.09, Vector3(0, -leg_len + 0.04, -0.01), dark)
+		_legs.append(pivot)
+
+	_tail = Node3D.new()
+	_tail.name = "TailPivot"
+	_tail.position = Vector3(0, body_y + body_size.y * 0.28, body_size.z * 0.52)
+	_tail.rotation.x = float(cfg.get("tail_rot", 0.5))
+	_rig.add_child(_tail)
+	_cyl(_tail, 0.015, float(cfg.get("tail_r", 0.06)), float(cfg.get("tail_len", 0.30)), Vector3(0, -float(cfg.get("tail_len", 0.30)) * 0.4, 0.03), tan_mat)
+
+
+func _build_placeholder_rabbit() -> void:
+	_build_quadruped({
+		"coat": Color(0.55, 0.50, 0.44), "coat_dark": Color(0.46, 0.42, 0.37),
+		"face": Color(0.62, 0.57, 0.50), "tan": Color(0.78, 0.74, 0.68),
+		"body_size": Vector3(0.34, 0.36, 0.58), "body_y": 0.42,
+		"head_size": Vector3(0.20, 0.20, 0.24), "snout_size": Vector3(0.12, 0.10, 0.12),
+		"ear_size": Vector3(0.07, 0.30, 0.04), "leg_r": 0.035, "leg_len": 0.34,
+		"neck_h": 0.16, "tail_len": 0.10, "tail_r": 0.05, "long_ears": true,
+	})
+	_add_voice_and_label("ЗАГЛУШКА · ЗАЯЦ", 1.15)
+
+
+func _build_placeholder_boar() -> void:
+	_build_quadruped({
+		"coat": Color(0.32, 0.25, 0.19), "coat_dark": Color(0.22, 0.17, 0.13),
+		"face": Color(0.38, 0.30, 0.23), "tan": Color(0.48, 0.38, 0.29),
+		"body_size": Vector3(0.68, 0.70, 1.24), "body_y": 0.98,
+		"head_size": Vector3(0.40, 0.40, 0.42), "snout_size": Vector3(0.26, 0.22, 0.24),
+		"ear_size": Vector3(0.10, 0.16, 0.05), "leg_r": 0.085, "leg_len": 0.72,
+		"neck_h": 0.34, "tail_len": 0.34, "tail_r": 0.03, "tusks": true, "mane": true,
+	})
+	_add_voice_and_label("ЗАГЛУШКА · КАБАН", 2.1)
+
+
+func _build_placeholder_bear() -> void:
+	_build_quadruped({
+		"coat": Color(0.38, 0.27, 0.18), "coat_dark": Color(0.30, 0.21, 0.14),
+		"face": Color(0.45, 0.33, 0.22), "tan": Color(0.58, 0.44, 0.30),
+		"body_size": Vector3(0.92, 0.95, 1.65), "body_y": 1.22,
+		"head_size": Vector3(0.52, 0.48, 0.52), "snout_size": Vector3(0.30, 0.26, 0.30),
+		"ear_size": Vector3(0.13, 0.13, 0.06), "leg_r": 0.13, "leg_len": 0.85,
+		"neck_h": 0.42, "tail_len": 0.16, "tail_r": 0.07, "hump": true,
+	})
+	_add_voice_and_label("ЗАГЛУШКА · МЕДВЕДЬ", 2.7)
 
 
 # ------------------------------------------- заглушка: олень из примитивов

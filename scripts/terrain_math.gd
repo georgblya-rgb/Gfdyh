@@ -8,6 +8,9 @@ extends RefCounted
 const MAP_HALF := 200.0
 const VILLAGE_CENTER := Vector2(0.0, -55.0)
 const CAMP_CENTER := Vector2(0.0, 30.0)
+## Завод (ln.pos из старого кода) и склад — ровные площадки под здания.
+const FACTORY_POS := Vector2(-14.0, -84.0)
+const WAREHOUSE_POS := Vector2(15.0, -68.0)
 
 ## Тропинка от лагеря (0, 30) к деревне (0, -55): лёгкое виляние по z.
 static func path_x(z: float) -> float:
@@ -26,6 +29,8 @@ static func height_at(x: float, z: float) -> float:
 	var flat := 0.0
 	flat = maxf(flat, _flatten_factor(Vector2(x, z), VILLAGE_CENTER, 20.0, 34.0))
 	flat = maxf(flat, _flatten_factor(Vector2(x, z), CAMP_CENTER, 9.0, 17.0))
+	flat = maxf(flat, _flatten_factor(Vector2(x, z), FACTORY_POS, 11.0, 19.0))
+	flat = maxf(flat, _flatten_factor(Vector2(x, z), WAREHOUSE_POS, 8.0, 15.0))
 	if z > -62.0 and z < 38.0:
 		var pd: float = absf(x - path_x(z))
 		flat = maxf(flat, (1.0 - smoothstep(2.5, 7.0, pd)) * 0.8)

@@ -1,14 +1,13 @@
 class_name WorldBuilder
 extends Node3D
-## Строит мир эталонного куска: землю 400x400 м (высоты и коллизия — из
-## TerrainMath), сосны/траву/камни/кусты MultiMesh чанками по 25 м вокруг
-## лагеря (0, 30), костёр в лагере. Деревня (0, -55) пока не строится —
-## это этап 5, здесь только ровная площадка в террейне.
+## Строит мир: землю 400x400 м (высоты и коллизия — из TerrainMath),
+## ~240 сосен, траву, камни и кусты MultiMesh чанками по 25 м по всей карте,
+## костёр в лагере (0, 30). Деревня строится отдельно (scripts/village.gd).
 
-const REF_MIN := Vector2(-30.0, 0.0)
-const REF_MAX := Vector2(30.0, 60.0)
+const REF_MIN := Vector2(-200.0, -200.0)
+const REF_MAX := Vector2(200.0, 200.0)
 const CHUNK := 25.0
-const TREE_TARGET := 72
+const TREE_TARGET := 240
 const GROUND_RES := 200
 
 var fire_light: OmniLight3D
@@ -172,11 +171,17 @@ func _ground_color(x: float, z: float, h: float) -> Color:
 func _build_trees() -> void:
 	var placed: Array[Vector3] = []
 	var tries := 0
-	while placed.size() < TREE_TARGET and tries < 900:
+	while placed.size() < TREE_TARGET and tries < 9000:
 		tries += 1
 		var x := _rng.randf_range(REF_MIN.x, REF_MAX.x)
 		var z := _rng.randf_range(REF_MIN.y, REF_MAX.y)
 		if Vector2(x, z).distance_to(TerrainMath.CAMP_CENTER) < 8.0:
+			continue
+		if Vector2(x, z).distance_to(TerrainMath.VILLAGE_CENTER) < 32.0:
+			continue
+		if Vector2(x, z).distance_to(TerrainMath.FACTORY_POS) < 12.0:
+			continue
+		if Vector2(x, z).distance_to(TerrainMath.WAREHOUSE_POS) < 9.0:
 			continue
 		if TerrainMath.path_distance(x, z) < 4.5:
 			continue
@@ -190,6 +195,20 @@ func _build_trees() -> void:
 		placed.append(Vector3(x, TerrainMath.height_at(x, z) - 0.15, z))
 	for p in placed:
 		tree_positions.append(p)
+
+	# Типы деревьев из настоящих .glb (Kenney/Quaternius, CC0): части сцены
+	# (ствол/крона своим трансформами) повторяются MultiMesh'ами по чанкам.
+	var part_sets: Array = []
+	for glb_path in ["res://assets/models/env/pine_tall_a.glb", "res://assets/models/env/pine_quaternius_1.glb"]:
+		var parts := _load_glb_parts(glb_path)
+		if not parts.is_empty():
+			var probe := ModelFitter.load_scene(glb_path)
+			var hgt := 1.0
+			if probe != null:
+				hgt = maxf(ModelFitter.combined_aabb(probe).size.y, 0.1)
+				probe.free()
+			part_sets.append({"parts": parts, "height": hgt})
+	var use_glb := not part_sets.is_empty()
 
 	var trunk_mesh := CylinderMesh.new()
 	trunk_mesh.top_radius = 0.11
@@ -212,40 +231,94 @@ func _build_trees() -> void:
 	var trunk_mat := _std_mat(Color(0.95, 0.90, 0.85), 1.0, _tex("res://assets/textures/bark.png"))
 	var foliage_mat := _std_mat(Color(0.85, 0.95, 0.80), 1.0, _tex("res://assets/textures/foliage.png"))
 
-	# Группируем по чанкам 25 м и строим на чанк свои MultiMesh + тело коллизий.
+	# Группируем по чанкам 25 м: ключ -> {"0": [...], "1": [...]} по типам,
+	# плюс общий список для тел коллизий.
 	var chunks := {}
+	var chunks_col := {}
 	for p in placed:
 		var key := _chunk_key(p.x, p.z)
 		if not chunks.has(key):
-			chunks[key] = []
+			chunks[key] = {}
+			chunks_col[key] = []
+		var type_key := "fb"
 		var s := _rng.randf_range(0.8, 1.35)
-		chunks[key].append({"pos": p, "s": s, "rot": _rng.randf_range(0.0, TAU)})
+		if use_glb:
+			var ti := 0
+			if part_sets.size() > 1 and _rng.randf() < 0.45:
+				ti = 1
+			type_key = str(ti)
+			var target_h := _rng.randf_range(6.5, 9.5)
+			s = target_h / float(part_sets[ti]["height"])
+		var item := {"pos": p, "s": s, "rot": _rng.randf_range(0.0, TAU)}
+		if not chunks[key].has(type_key):
+			chunks[key][type_key] = []
+		chunks[key][type_key].append(item)
+		chunks_col[key].append(item)
 	for key in chunks.keys():
-		var items: Array = chunks[key]
-		_add_multimesh_part(items, trunk_mesh, trunk_mat, Vector3(0, 1.4, 0), key)
-		_add_multimesh_part(items, cone1, foliage_mat, Vector3(0, 3.6, 0), key)
-		_add_multimesh_part(items, cone2, foliage_mat, Vector3(0, 5.2, 0), key)
+		var entry: Dictionary = chunks[key]
+		for type_key in entry.keys():
+			var items: Array = entry[type_key]
+			if type_key == "fb":
+				_add_multimesh_part(items, trunk_mesh, trunk_mat, Vector3(0, 1.4, 0), key)
+				_add_multimesh_part(items, cone1, foliage_mat, Vector3(0, 3.6, 0), key)
+				_add_multimesh_part(items, cone2, foliage_mat, Vector3(0, 5.2, 0), key)
+			else:
+				var ps: Dictionary = part_sets[int(type_key)]
+				for part in ps["parts"]:
+					_add_multimesh_part_tf(items, part["mesh"], null, part["transform"], key)
 		var body := StaticBody3D.new()
 		body.name = "Trees_" + key
 		body.collision_layer = 1
 		body.collision_mask = 0
-		for item in items:
-			var p: Vector3 = item["pos"]
-			var s: float = item["s"]
+		for item in chunks_col[key]:
+			var p2: Vector3 = item["pos"]
+			var s2: float = item["s"]
 			var cs := CollisionShape3D.new()
 			var cyl := CylinderShape3D.new()
-			cyl.radius = 0.32 * s
-			cyl.height = 3.0 * s
+			cyl.radius = 0.32 * minf(s2, 2.0)
+			cyl.height = 3.0 * minf(s2, 2.0)
 			cs.shape = cyl
-			cs.position = p + Vector3(0, 1.5 * s, 0)
+			cs.position = p2 + Vector3(0, 1.5 * minf(s2, 2.0), 0)
 			body.add_child(cs)
 		add_child(body)
-
 
 func _chunk_key(x: float, z: float) -> String:
 	var cx := int(floor((x - REF_MIN.x) / CHUNK))
 	var cz := int(floor((z - REF_MIN.y) / CHUNK))
 	return "%d,%d" % [cx, cz]
+
+
+func _load_glb_parts(path: String) -> Array:
+	var inst := ModelFitter.load_scene(path)
+	if inst == null:
+		return []
+	var parts := ModelFitter.collect_mesh_parts(inst)
+	inst.free()
+	return parts
+
+
+func _add_multimesh_part_tf(items: Array, mesh: Mesh, mat: Material, part_tf: Transform3D, chunk_key: String) -> void:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = items.size()
+	for i in items.size():
+		var item: Dictionary = items[i]
+		var p: Vector3 = item["pos"]
+		var s: float = item["s"]
+		var rot: float = item["rot"]
+		var base := Transform3D(Basis(Vector3.UP, rot).scaled(Vector3.ONE * s), p)
+		mm.set_instance_transform(i, base * part_tf)
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	if mat != null:
+		mmi.material_override = mat
+	var parts := chunk_key.split(",")
+	var cx := REF_MIN.x + (float(parts[0]) + 0.5) * CHUNK
+	var cz := REF_MIN.y + (float(parts[1]) + 0.5) * CHUNK
+	var center := Vector3(cx, 4.0, cz)
+	mmi.custom_aabb = AABB(center - Vector3(CHUNK * 0.75, 2.0, CHUNK * 0.75), Vector3(CHUNK * 1.5, 10.0, CHUNK * 1.5))
+	add_child(mmi)
 
 
 func _add_multimesh_part(items: Array, mesh: Mesh, mat: Material, local_offset: Vector3, chunk_key: String) -> void:
@@ -314,13 +387,16 @@ func _build_grass() -> void:
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var mesh := _make_cross_mesh()
 
-	var density := 5.0 # пучков на м²
+	# Плотность пучков на м² зависит от чанка: у лагеря/деревни густо, вдали редко.
 	var x0 := REF_MIN.x
 	while x0 < REF_MAX.x:
 		var z0 := REF_MIN.y
 		while z0 < REF_MAX.y:
 			var x1 := minf(x0 + CHUNK, REF_MAX.x)
 			var z1 := minf(z0 + CHUNK, REF_MAX.y)
+			var center_xz := Vector2((x0 + x1) * 0.5, (z0 + z1) * 0.5)
+			var dc := minf(center_xz.distance_to(TerrainMath.CAMP_CENTER), center_xz.distance_to(TerrainMath.VILLAGE_CENTER))
+			var density := 3.0 if dc < 30.0 else (0.8 if dc < 85.0 else 0.16)
 			var transforms: Array[Transform3D] = []
 			var target := int((x1 - x0) * (z1 - z0) * density)
 			var guard := 0
@@ -367,7 +443,7 @@ func _build_rocks_and_bushes() -> void:
 	rock_mesh.radial_segments = 10
 	rock_mesh.rings = 6
 	var rock_mat := _std_mat(Color(0.62, 0.65, 0.68), 0.95, _tex("res://assets/textures/ground_diffuse.png"))
-	_add_scatter_multimesh(rock_mesh, rock_mat, 70, false)
+	_scatter_chunked(rock_mesh, rock_mat, 260, false)
 
 	var bush_mesh := SphereMesh.new()
 	bush_mesh.radius = 0.55
@@ -375,17 +451,27 @@ func _build_rocks_and_bushes() -> void:
 	bush_mesh.radial_segments = 10
 	bush_mesh.rings = 6
 	var bush_mat := _std_mat(Color(0.70, 0.85, 0.65), 1.0, _tex("res://assets/textures/foliage.png"))
-	_add_scatter_multimesh(bush_mesh, bush_mat, 40, true)
+	_scatter_chunked(bush_mesh, bush_mat, 150, true)
 
 
-func _add_scatter_multimesh(mesh: Mesh, mat: Material, count: int, is_bush: bool) -> void:
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = mesh
-	mm.instance_count = count
-	for i in count:
-		var x := _rng.randf_range(REF_MIN.x, REF_MAX.x)
-		var z := _rng.randf_range(REF_MIN.y, REF_MAX.y)
+func _scatter_chunked(mesh: Mesh, mat: Material, count: int, is_bush: bool) -> void:
+	var by_chunk := {}
+	var tries := 0
+	var placed_count := 0
+	while placed_count < count and tries < count * 12:
+		tries += 1
+		var x := _rng.randf_range(REF_MIN.x + 4.0, REF_MAX.x - 4.0)
+		var z := _rng.randf_range(REF_MIN.y + 4.0, REF_MAX.y - 4.0)
+		if Vector2(x, z).distance_to(TerrainMath.CAMP_CENTER) < 3.0:
+			continue
+		if Vector2(x, z).distance_to(TerrainMath.VILLAGE_CENTER) < 21.0:
+			continue
+		if Vector2(x, z).distance_to(TerrainMath.FACTORY_POS) < 9.0:
+			continue
+		if Vector2(x, z).distance_to(TerrainMath.WAREHOUSE_POS) < 7.0:
+			continue
+		if TerrainMath.path_distance(x, z) < 2.0:
+			continue
 		var gy := TerrainMath.height_at(x, z)
 		var basis: Basis
 		var pos: Vector3
@@ -397,13 +483,28 @@ func _add_scatter_multimesh(mesh: Mesh, mat: Material, count: int, is_bush: bool
 			var s := Vector3(_rng.randf_range(0.35, 1.5), _rng.randf_range(0.3, 0.9), _rng.randf_range(0.35, 1.5))
 			basis = Basis(Vector3.UP, _rng.randf_range(0.0, TAU)).scaled(s)
 			pos = Vector3(x, gy + 0.18 * s.y, z)
-		mm.set_instance_transform(i, Transform3D(basis, pos))
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	mmi.material_override = mat
-	var center := Vector3((REF_MIN.x + REF_MAX.x) * 0.5, 2.0, (REF_MIN.y + REF_MAX.y) * 0.5)
-	mmi.custom_aabb = AABB(center - Vector3(40, 3, 40), Vector3(80, 10, 80))
-	add_child(mmi)
+		var key := _chunk_key(x, z)
+		if not by_chunk.has(key):
+			by_chunk[key] = []
+		by_chunk[key].append(Transform3D(basis, pos))
+		placed_count += 1
+	for key in by_chunk.keys():
+		var transforms: Array = by_chunk[key]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = mesh
+		mm.instance_count = transforms.size()
+		for idx in transforms.size():
+			mm.set_instance_transform(idx, transforms[idx])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.material_override = mat
+		var parts := key.split(",")
+		var cx := REF_MIN.x + (float(parts[0]) + 0.5) * CHUNK
+		var cz := REF_MIN.y + (float(parts[1]) + 0.5) * CHUNK
+		var center := Vector3(cx, 2.0, cz)
+		mmi.custom_aabb = AABB(center - Vector3(CHUNK, 3.0, CHUNK), Vector3(CHUNK * 2.0, 10.0, CHUNK * 2.0))
+		add_child(mmi)
 
 
 # ------------------------------------------------------------------ лагерь

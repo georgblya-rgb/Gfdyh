@@ -39,6 +39,27 @@ const WAREHOUSE_ADD := 10
 const WAREHOUSE_MAX_LEVEL := 3
 const RECIPES: Array[String] = ["sausage", "smoked", "dried"]
 const WORKER_KEYS: Array[String] = ["hunter", "butcher", "seller"]
+## Дома по уровням 1..3 (индекс = уровень-1): цена и места для рабочих.
+const HOUSE_TYPES: Array = [
+	{"name": "Лачуга", "price": 800, "slots": 1},
+	{"name": "Изба", "price": 1500, "slots": 2},
+	{"name": "Дом", "price": 3000, "slots": 3},
+]
+const WAREHOUSE_COSTS: Array[int] = [400, 800, 1200]
+const WORKSHOP_PRICE := 1800
+const CAR_PRICE := 2400
+## Рецепты завода (старый код Ot): вход -> выход, время приготовления, с.
+const RECIPES_DATA := {
+	"sausage": {"name": "Колбаса", "in": {"meat": 2, "salt": 1}, "time": 20.0, "yield": 2},
+	"smoked": {"name": "Копчёности", "in": {"meat": 3, "salt": 2}, "time": 30.0, "yield": 2},
+	"dried": {"name": "Сыровяленое мясо", "in": {"meat": 2, "salt": 2}, "time": 45.0, "yield": 2},
+}
+## Рабочие (старый код Wt).
+const WORKER_DATA := {
+	"hunter": {"name": "Охотник", "hire": 350, "wage": 60, "interval": 45.0, "amount": 1, "desc": "каждые 45 сек приносит 1 мясо на склад"},
+	"butcher": {"name": "Мясник", "hire": 500, "wage": 90, "desc": "сам запускает выбранный рецепт на заводе, когда хватает ингредиентов"},
+	"seller": {"name": "Продавец", "hire": 400, "wage": 70, "interval": 30.0, "desc": "каждые 30 сек продаёт готовые товары и мёд"},
+}
 
 var money: int = 0
 var owned_weapons: Array[String] = ["rifle"]
@@ -59,6 +80,11 @@ var saved_at_unix: int = 0
 ## Настройки (живут в том же сейве, чтобы не плодить файлы).
 var quality_mode: String = "auto" ## auto | low | medium | high
 var sound_enabled: bool = true
+## Временно глушит запись сейва (офлайн-симуляция на тысячи секунд).
+var suppress_saves: bool = false
+
+
+signal village_changed
 
 
 func _ready() -> void:
@@ -162,6 +188,8 @@ func load_save() -> void:
 
 
 func save() -> void:
+	if suppress_saves:
+		return
 	saved_at_unix = int(Time.get_unix_time_from_system())
 	var data := {
 		"v": SAVE_VERSION,
@@ -332,3 +360,111 @@ func add_ammo(key: String, count: int) -> void:
 	ammo[key] = get_ammo(key) + count
 	save()
 	ammo_changed.emit()
+
+
+func buy_weapon(key: String, price: int) -> bool:
+	if owned_weapons.has(key) or not WEAPON_KEYS.has(key):
+		return false
+	if not spend(price):
+		return false
+	owned_weapons.append(key)
+	current_weapon = key
+	save()
+	ammo_changed.emit()
+	return true
+
+
+func buy_car() -> bool:
+	if has_car:
+		return false
+	if not spend(CAR_PRICE):
+		return false
+	has_car = true
+	save()
+	return true
+
+
+# ------------------------------------------- деревня, склад, завод, рабочие
+
+func warehouse_upgrade() -> Dictionary:
+	if warehouse_level >= WAREHOUSE_MAX_LEVEL:
+		return {"ok": false, "reason": "max"}
+	if not spend(WAREHOUSE_COSTS[warehouse_level]):
+		return {"ok": false, "reason": "money"}
+	warehouse_level += 1
+	save()
+	stock_changed.emit()
+	village_changed.emit()
+	return {"ok": true, "reason": "", "level": warehouse_level}
+
+
+func build_workshop() -> Dictionary:
+	if workshop_built:
+		return {"ok": false, "reason": "built"}
+	if not spend(WORKSHOP_PRICE):
+		return {"ok": false, "reason": "money"}
+	workshop_built = true
+	save()
+	village_changed.emit()
+	return {"ok": true, "reason": ""}
+
+
+func build_or_upgrade_house(plot_id: String) -> Dictionary:
+	var num := plot_id.trim_prefix("p").to_int()
+	if num < 1 or num > 6 or not plot_id.begins_with("p"):
+		return {"ok": false, "reason": "plot"}
+	var lvl := int(village.get(plot_id, 0))
+	if lvl >= HOUSE_TYPES.size():
+		return {"ok": false, "reason": "max"}
+	var price := int(HOUSE_TYPES[lvl]["price"])
+	if not spend(price):
+		return {"ok": false, "reason": "money"}
+	village[plot_id] = lvl + 1
+	save()
+	village_changed.emit()
+	return {"ok": true, "reason": "", "level": lvl + 1}
+
+
+func worker_slots() -> int:
+	var s := 0
+	for plot_id in village.keys():
+		var lvl := int(village[plot_id])
+		if lvl >= 1 and lvl <= HOUSE_TYPES.size():
+			s += int(HOUSE_TYPES[lvl - 1]["slots"])
+	return s
+
+
+func hired_count() -> int:
+	var s := 0
+	for k in WORKER_KEYS:
+		s += int(workers.get(k, 0))
+	return s
+
+
+func wages_per_day() -> int:
+	var s := 0
+	for k in WORKER_KEYS:
+		s += int(workers.get(k, 0)) * int(WORKER_DATA[k]["wage"])
+	return s
+
+
+func hire_worker(key: String) -> Dictionary:
+	if not WORKER_DATA.has(key):
+		return {"ok": false, "reason": "type"}
+	if hired_count() >= worker_slots():
+		return {"ok": false, "reason": "slots"}
+	if not spend(int(WORKER_DATA[key]["hire"])):
+		return {"ok": false, "reason": "money"}
+	workers[key] = int(workers.get(key, 0)) + 1
+	save()
+	village_changed.emit()
+	return {"ok": true, "reason": ""}
+
+
+func fire_worker(key: String) -> Dictionary:
+	if not WORKER_DATA.has(key) or int(workers.get(key, 0)) <= 0:
+		return {"ok": false, "reason": "none"}
+	workers[key] = int(workers[key]) - 1
+	save()
+	village_changed.emit()
+	return {"ok": true, "reason": ""}

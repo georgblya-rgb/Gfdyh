@@ -31,6 +31,8 @@ var force_touch_ui: bool = false
 var touch_mode: bool = false
 ## Истина, пока зажата сенсорная кнопка «Огонь» (читает main).
 var fire_pressed: bool = false
+## Истина, пока открыты панели магазина/деревни (main выставляет).
+var touch_ui_blocked: bool = false
 
 var _font: Font
 var _font_bold: Font
@@ -62,6 +64,7 @@ var _touch_buttons: Array[Button] = []
 var _look_id: int = -1
 var _cache_weapon_name: String = ""
 var _cache_ammo: int = -1
+var _minimap: Minimap
 
 
 class Joystick:
@@ -158,10 +161,44 @@ func _process(delta: float) -> void:
 			_hitmarker.visible = false
 
 
+class Minimap:
+	extends Control
+	## Миникарта 400x400 м (как в старом Three.js HUD): магазин, звери,
+	## машина и игрок. Данные кормит main каждый кадр через set_minimap().
+	var player_pos := Vector3.ZERO
+	var points: Array = []
+	var show_player: bool = false
+
+	func _map(p: Vector3) -> Vector2:
+		return Vector2((p.x + 200.0) / 400.0 * size.x, (p.z + 200.0) / 400.0 * size.y)
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0.04, 0.07, 0.05, 0.78), true)
+		draw_rect(Rect2(Vector2.ZERO, size), Color(1, 1, 1, 0.28), false, 2.0)
+		for pt in points:
+			var kind := String(pt.get("kind", "animal"))
+			var pos: Vector3 = pt.get("pos", Vector3.ZERO)
+			var c := _map(pos)
+			match kind:
+				"shop":
+					draw_rect(Rect2(c - Vector2(3.5, 3.5), Vector2(7, 7)), Color(0.878, 0.643, 0.294), true)
+				"car":
+					draw_rect(Rect2(c - Vector2(3, 3), Vector2(6, 6)), Color(0.45, 0.80, 1.0), true)
+				_:
+					var col := Color(0.815, 0.902, 0.690)
+					if bool(pt.get("aggressive", false)):
+						col = Color(0.878, 0.337, 0.247)
+					draw_circle(c, 2.6, col)
+		if show_player:
+			var pc := _map(player_pos)
+			draw_circle(pc, 4.0, Color(0.545, 0.831, 0.314))
+			draw_arc(pc, 4.0, 0.0, TAU, 20, Color(1, 1, 1, 0.9), 1.5, true)
+
+
 # -------------------------------------------------------------- сенсорный обзор
 
 func _input(event: InputEvent) -> void:
-	if not touch_mode:
+	if not touch_mode or touch_ui_blocked:
 		return
 	if (_start_root != null and _start_root.visible) or (_pause_root != null and _pause_root.visible):
 		return
@@ -219,7 +256,21 @@ func hide_menus() -> void:
 
 
 func _refresh_touch() -> void:
-	_touch_ui.visible = touch_mode and not _start_root.visible and not _pause_root.visible
+	_touch_ui.visible = touch_mode and not touch_ui_blocked and not _start_root.visible and not _pause_root.visible
+
+
+func set_touch_ui_blocked(value: bool) -> void:
+	touch_ui_blocked = value
+	_refresh_touch()
+
+
+func set_minimap(player_position: Vector3, minimap_points: Array, show: bool = true) -> void:
+	if _minimap == null:
+		return
+	_minimap.player_pos = player_position
+	_minimap.points = minimap_points
+	_minimap.show_player = show
+	_minimap.queue_redraw()
 
 
 func set_sound_label(text: String) -> void:
@@ -297,7 +348,7 @@ func flash_hitmarker() -> void:
 	_hit_timer = 0.18
 
 
-func toast(text: String) -> void:
+func toast(text: String, duration: float = 2.4) -> void:
 	if _toast_box.get_child_count() >= 5:
 		var first := _toast_box.get_child(0)
 		_toast_box.remove_child(first)
@@ -308,7 +359,7 @@ func toast(text: String) -> void:
 	pill.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_toast_box.add_child(pill)
 	var tw := create_tween()
-	tw.tween_interval(2.4)
+	tw.tween_interval(duration)
 	tw.tween_property(pill, "modulate:a", 0.0, 0.4)
 	tw.tween_callback(pill.queue_free)
 
@@ -598,6 +649,18 @@ func _build_hud() -> void:
 	_help_pill.add_child(help_label)
 	_help_pill.visible = false
 	root.add_child(_help_pill)
+
+	# Миникарта справа вверху.
+	_minimap = Minimap.new()
+	_minimap.name = "Minimap"
+	_minimap.anchor_left = 1.0
+	_minimap.anchor_right = 1.0
+	_minimap.offset_left = -162
+	_minimap.offset_right = -12
+	_minimap.offset_top = 10
+	_minimap.offset_bottom = 160
+	_minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_minimap)
 
 
 func _controls_text() -> String:

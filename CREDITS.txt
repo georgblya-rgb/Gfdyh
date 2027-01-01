@@ -6,27 +6,48 @@
 
 Процедурные текстуры (assets/textures/*.png)
   Оригинальные, сгенерированы скриптом tools/generate_textures.py
-  (земля, травинки, кора, дерево, листва, вспышка выстрела).
-  Публикуется как общественное достояние (CC0).
+  (земля, травинки, кора, дерево, листва, вспышка выстрела). CC0.
 
 Шрифт Montserrat (assets/fonts/Montserrat-Regular.ttf, Montserrat-Bold.ttf)
   Автор: Julieta Ula и контрибуторы проекта Montserrat.
-  Лицензия: SIL Open Font License 1.1 — полный текст в
+  Лицензия: SIL Open Font License 1.1 — текст в
   assets/fonts/LICENSE_Montserrat.txt.
   Источник: https://github.com/JulietaUla/Montserrat
-  Шрифт содержит кириллицу и используется для всего интерфейса.
 
 Godot Engine
-  Движок не входит в репозиторий. Лицензия движка: MIT
-  (https://godotengine.org/license).
+  Движок не входит в репозиторий. Лицензия движка: MIT.
 
-3D-модели и фототекстуры
-  ВНИМАНИЕ: настоящие модели животных/оружия и фототекстуры в проекте пока
-  ОТСУТСТВУЮТ — стоят помеченные процедурные заглушки (см. ASSETS_TODO.txt).
-  Когда появятся настоящие ассеты, КАЖДЫЙ источник дописывать сюда по образцу:
+3D-МОДЕЛИ (все — CC0 1.0 Universal, проверено по LICENSE репозитория-
+источника 2027-01-01; атрибуция по CC0 не требуется, но авторы указаны)
+  Скачаны из перепаковки Touhid-HZ/shooter-asset-library
+  (https://github.com/Touhid-HZ/shooter-asset-library), чьи LICENSE и
+  ATTRIBUTION.md подтверждают CC0 для всех моделей Kenney/Quaternius:
 
-  - <Название ассета> — <автор>, <лицензия CC0/CC-BY/...>, <URL источника>, <дата>
+  - assets/models/weapons/rifle.glb
+      Quaternius, "50 Low Poly Guns" (q-guns50-assaultrifle-1), CC0.
+  - assets/models/weapons/shotgun.glb
+      Quaternius, "50 Low Poly Guns" (q-guns50-shotgun-1), CC0.
+  - assets/models/weapons/sniper.glb
+      Quaternius, "50 Low Poly Guns" (q-guns50-sniperrifle-1), CC0.
+  - assets/models/vehicles/suv.glb
+      Kenney, "Car Kit" (k-car-suv), CC0, https://kenney.nl
+  - assets/models/env/pine_tall_a.glb
+      Kenney, "Nature Kit" (k-nature-tree-pinetalla), CC0.
+  - assets/models/env/pine_quaternius_1.glb
+      Quaternius, "150 Low Poly Nature Models" (q-nature150-pinetree-1), CC0.
+  - assets/models/buildings/house_a.glb, house_b.glb, house_c.glb
+      Kenney, "Modular Buildings" (k-modular-buildings-building-sample-
+      house-a/b/c), CC0.
 
-  Требование проекта: только CC0 или совместимые свободные лицензии.
-  Рекомендуемые источники: Poly Haven, ambientCG (текстуры),
-  Quaternius, Kenney (модели) — лицензию конкретного пака проверять на месте.
+МОДЕЛИ ЖИВОТНЫХ
+  Настоящих моделей пока нет — стоят помеченные процедурные заглушки из
+  примитивов (scripts/animal.gd, подпись «ЗАГЛУШКА» над зверем).
+  Проверенные источники без нужных видов:
+  - Vuena/free-game-assets-mega-starter-cc0 (CC0): животные — только кот,
+    лиса, сова (риг, 12 анимаций). Не redistributed: нет зайца/оленя/
+    кабана/медведя.
+  - cecles/kit-cidade-lowpoly: репозиторий не найден (404).
+  Что нужно положить — см. ASSETS_TODO.txt; каждый новый источник
+  дописывать сюда (автор + лицензия + URL + дата).
+
+Требование проекта: только CC0 или совместимые свободные лицензии.

@@ -1,12 +1,17 @@
 extends Node3D
-## Охота 3D на Godot 4.x. Этапы 1–2: проект, игрок (ПК + сенсор), эталонный
-## кусок 50x50 м у лагеря — земля, MultiMesh-трава/деревья, свет по циклу дня
-## (300 с), туман, одно животное (олень-заглушка), одно оружие (винтовка).
-## Полная карта, ИИ всех зверей, магазин/склад, деревня/завод/рабочие и
-## машина — этапы 3–6 после одобрения графики эталона.
+## Охота 3D на Godot 4.x. Этапы 1-6:
+## 1-2: проект, игрок (ПК + сенсор), эталонный кусок у лагеря.
+## 3: вся карта 400x400 (деревья/трава/камни чанками), все 4 животных и спавнер (<=26).
+## 4: все три ствола, магазин и склад (продажа, патроны).
+## 5: деревня (6 участков), склад 20/+10x3, завод с рецептами, рабочие,
+##    зарплата раз в день (300 с), офлайн-прогресс до 2 часов с отчётом.
+## 6: машина, процедурный звук, сохранения, настройки графики, миникарта.
+## Цифры и механики — из старого Three.js кода, параметры зверей/стволов
+## лежат в Resource (data/animals, data/weapons).
 
-enum UiState { START, PLAYING, PAUSED }
+enum UiState { START, PLAYING, PAUSED, SHOP, VILLAGE }
 
+const ANIMAL_MAX := 26
 const QUALITY_ORDER: Array[String] = ["auto", "low", "medium", "high"]
 const QUALITY_NAMES := {"low": "Низкое", "medium": "Среднее", "high": "Высокое"}
 const SCALE_BY_LEVEL := {"low": 0.7, "medium": 0.85, "high": 1.0}
@@ -16,7 +21,13 @@ var _state: int = UiState.START
 var _player: Player
 var _weapon: WeaponController
 var _hud: GameHud
-var _deer: Animal
+var _animals: Array[Animal] = []
+var _hero_deer: Animal
+var _car: Car
+var _forage: Forage
+var _village_world: VillageWorld
+var _shop_ui: ShopVillageUI
+var _workforce: Workforce
 var _sun: DirectionalLight3D
 var _sky_mat: ProceduralSkyMaterial
 var _env: Environment
@@ -25,19 +36,21 @@ var _day_factor: float = 1.0
 var _time: float = 0.0
 var _play_started_at: float = -100.0
 var _autosave_t: float = 0.0
+var _spawn_t: float = 0.0
 var _quality_level: String = "high"
 var _fps_frames: int = 0
 var _fps_time: float = 0.0
 var _fps_value: int = 0
 var _auto_eval_t: float = 5.0
 var _slow_windows: int = 0
-var _deer_respawn_t: float = -1.0
 var _prev_health_value: float = 100.0
 var _dmg_cooldown: float = 0.0
 var _force_touch: bool = false
 var _time_override: float = -1.0
 var _screenshot_path: String = ""
 var _screenshot_preset: String = ""
+var _animal_cache: Dictionary = {}
+var _offline_report: String = ""
 
 
 func _ready() -> void:
@@ -62,13 +75,37 @@ func _ready() -> void:
 	_weapon = WeaponController.new()
 	_weapon.name = "Weapon"
 	_player.camera.add_child(_weapon)
-	_weapon.setup(_load_weapon("rifle"), _player.camera, self)
+	_weapon.setup(_load_weapon(GameState.current_weapon), _player.camera, self)
 	_weapon.blocked = true
 	_weapon.hit_confirmed.connect(func() -> void: _hud.flash_hitmarker())
 	_weapon.no_ammo.connect(_on_no_ammo)
 	_weapon.kicked.connect(_on_weapon_kicked)
 
-	_spawn_deer(true)
+	_village_world = VillageWorld.new()
+	_village_world.name = "VillageWorld"
+	add_child(_village_world)
+	_village_world.build_all()
+
+	_workforce = Workforce.new()
+	_workforce.name = "Workforce"
+	add_child(_workforce)
+
+	_forage = Forage.new()
+	_forage.name = "Forage"
+	add_child(_forage)
+	_forage.setup(_player)
+	_forage.got_item.connect(_on_forage_got)
+	_forage.warehouse_full.connect(func() -> void: _hud.toast("Склад полон"))
+
+	_car = Car.new()
+	_car.name = "Car"
+	add_child(_car)
+	_car.setup(_player, _player.camera)
+	if GameState.has_car:
+		_car.park_at_camp()
+
+	_load_all_animal_data()
+	_spawn_initial_animals()
 
 	_hud = GameHud.new()
 	_hud.force_touch_ui = _force_touch
@@ -80,10 +117,28 @@ func _ready() -> void:
 	_hud.sound_toggle_requested.connect(_toggle_sound)
 	_hud.reset_requested.connect(_reset_save)
 	_hud.weapon_requested.connect(_cycle_weapon_from_button)
-	_hud.shop_requested.connect(func() -> void: _hud.toast("Магазин — этап 4 (после одобрения эталона)"))
-	_hud.village_requested.connect(func() -> void: _hud.toast("Деревня — этап 5 (после одобрения эталона)"))
-	_hud.car_requested.connect(func() -> void: _hud.toast("Машина — этап 6 (после одобрения эталона)"))
+	_hud.shop_requested.connect(_open_shop)
+	_hud.village_requested.connect(_open_village)
+	_hud.car_requested.connect(_toggle_car)
 	_hud.look_delta.connect(_on_look_delta)
+
+	_shop_ui = ShopVillageUI.new()
+	_shop_ui.name = "ShopVillageUI"
+	add_child(_shop_ui)
+	_shop_ui.workforce = _workforce
+	_shop_ui.action_performed.connect(_on_econ_action)
+	_shop_ui.weapon_equip_requested.connect(func(key: String) -> void: _select_weapon(key, false))
+	_shop_ui.car_purchase_requested.connect(_on_car_purchased)
+	_shop_ui.reset_requested.connect(_reset_save)
+	_shop_ui.closed.connect(_on_panels_closed)
+
+	_workforce.event.connect(func(text: String) -> void: _hud.toast(text, 4.0))
+	_workforce.job_finished.connect(_on_job_finished)
+	_workforce.job_blocked_changed.connect(func(b: bool) -> void:
+		_shop_ui.external_blocked = b
+		if _state == UiState.VILLAGE:
+			_shop_ui.render_village()
+	)
 
 	Sfx.set_enabled(GameState.sound_enabled)
 	_hud.set_sound_label("Звук: вкл" if GameState.sound_enabled else "Звук: выкл")
@@ -99,18 +154,22 @@ func _ready() -> void:
 		GameState.day_clock = _time_override * GameState.DAY_LENGTH
 	elif GameState.day_clock <= 0.0:
 		GameState.day_clock = 0.12 * GameState.DAY_LENGTH
+	_workforce.reset_runtime()
 	_update_sun(0.0)
 
-	if _screenshot_path != "":
-		_start_screenshot_mode()
-	else:
+	if _screenshot_path == "":
+		_run_offline_if_needed()
 		_state = UiState.START
 		_player.frozen = true
+		_set_animals_hold(true)
 		_hud.show_start()
+	else:
+		_start_screenshot_mode()
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_FOCUS_OUT \
+			or what == NOTIFICATION_APPLICATION_PAUSED:
 		GameState.save()
 
 
@@ -153,23 +212,32 @@ func _setup_input() -> void:
 	_add_key("weapon_2", KEY_2)
 	_add_key("weapon_3", KEY_3)
 	_add_key("shop", KEY_B)
+	_add_key("shop", KEY_TAB)
 	_add_key("village", KEY_V)
 	_add_key("car_action", KEY_F)
 	_add_key("help", KEY_H)
+	_add_key("sound_toggle", KEY_M)
 	_add_key("screenshot", KEY_F9)
 
 
 func _input(event: InputEvent) -> void:
-	if event.is_action_pressed("pause_game"):
-		if _screenshot_path == "":
-			if _state == UiState.PLAYING:
-				_pause_game()
-			elif _state == UiState.PAUSED:
-				_resume_game()
-			get_viewport().set_input_as_handled()
-		return
 	if _screenshot_path != "":
 		return # в скриншот-режиме управление не нужно
+	# Открытые панели магазина/деревни закрываются раньше паузы.
+	if _state == UiState.SHOP or _state == UiState.VILLAGE:
+		if event.is_action_pressed("pause_game") \
+				or (_state == UiState.SHOP and event.is_action_pressed("shop")) \
+				or (_state == UiState.VILLAGE and event.is_action_pressed("village")):
+			_shop_ui.close_all()
+			get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("pause_game"):
+		if _state == UiState.PLAYING:
+			_pause_game()
+		elif _state == UiState.PAUSED:
+			_resume_game()
+		get_viewport().set_input_as_handled()
+		return
 	if event.is_action_pressed("screenshot") and _state != UiState.START:
 		_save_screenshot_default()
 		return
@@ -182,13 +250,15 @@ func _input(event: InputEvent) -> void:
 	elif event.is_action_pressed("weapon_3"):
 		_select_weapon("sniper")
 	elif event.is_action_pressed("shop"):
-		_hud.toast("Магазин — этап 4 (после одобрения эталона)")
+		_open_shop()
 	elif event.is_action_pressed("village"):
-		_hud.toast("Деревня — этап 5 (после одобрения эталона)")
+		_open_village()
 	elif event.is_action_pressed("car_action"):
-		_hud.toast("Машина — этап 6 (после одобрения эталона)")
+		_toggle_car()
 	elif event.is_action_pressed("help"):
 		_hud.toggle_help()
+	elif event.is_action_pressed("sound_toggle"):
+		_toggle_sound()
 	# Перезахват мыши после потери фокуса (клик по экрану).
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -214,9 +284,13 @@ func _build_environment() -> void:
 	_env.glow_enabled = false
 	# Обычный туман: первые 70 м чистые, дальше мягкая дымка до 300 м.
 	_env.fog_enabled = true
-	_env.fog_mode = Environment.FOG_MODE_DEPTH
-	_env.fog_depth_begin = 70.0
-	_env.fog_depth_end = 300.0
+	if _env_has("fog_depth_begin"):
+		_env.set("fog_mode", Environment.FOG_MODE_DEPTH)
+		_env.fog_depth_begin = 70.0
+		_env.fog_depth_end = 300.0
+	else:
+		# Старые 4.0/4.1 без глубинного тумана: близкий аналог экспонентой.
+		_env.fog_density = 0.0045
 	_env.fog_light_color = Color(0.72, 0.83, 0.92)
 	var we := WorldEnvironment.new()
 	we.environment = _env
@@ -230,6 +304,13 @@ func _build_environment() -> void:
 	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	_sun.directional_shadow_max_distance = 160.0
 	add_child(_sun)
+
+
+func _env_has(prop: StringName) -> bool:
+	for p in _env.get_property_list():
+		if p["name"] == prop:
+			return true
+	return false
 
 
 func _update_sun(_delta: float) -> void:
@@ -270,12 +351,8 @@ func _process(delta: float) -> void:
 	_time += delta
 	_dmg_cooldown = maxf(0.0, _dmg_cooldown - delta)
 
-	# Игровой день 300 с: часы идут всегда (зарплаты и офлайн — этап 5).
-	GameState.day_clock += delta
-	if GameState.day_clock >= GameState.DAY_LENGTH:
-		GameState.day_clock -= GameState.DAY_LENGTH
-		GameState.day += 1
-		GameState.save()
+	# Игровой день 300 с: часы идут всегда в обычном режиме.
+	_advance_clock(delta)
 	_update_sun(delta)
 
 	if _fire_light != null:
@@ -288,24 +365,44 @@ func _process(delta: float) -> void:
 		_autosave_t = 0.0
 		GameState.save()
 
-	if _deer_respawn_t > 0.0:
-		_deer_respawn_t -= delta
-		if _deer_respawn_t <= 0.0:
-			_spawn_deer(false)
+	var econ_active := _state == UiState.PLAYING or _state == UiState.SHOP or _state == UiState.VILLAGE
+	if econ_active and _screenshot_path == "" and _workforce != null:
+		_workforce.tick(delta)
+		_shop_ui.external_unpaid = _workforce.unpaid
+
+	# Спавнер держит популяцию: не больше 26 одновременно (старый bt.animalMax).
+	_spawn_t += delta
+	if _spawn_t >= 2.0:
+		_spawn_t = 0.0
+		if _animals.size() < ANIMAL_MAX and _state != UiState.PAUSED:
+			_spawn_animal()
+			if _state == UiState.START or _state == UiState.SHOP or _state == UiState.VILLAGE:
+				var a := _animals[_animals.size() - 1]
+				if is_instance_valid(a):
+					a.set_photo_hold(true)
 
 	_tick_fps(delta)
 
+	var driving := _car != null and _car.driving
 	var want_fire := false
 	if _state == UiState.PLAYING and _screenshot_path == "":
 		if _hud != null and _hud.touch_mode:
-			want_fire = _hud.fire_pressed
-			_player.set_touch_move(_hud.get_touch_move(), _hud.is_touch_sprinting())
+			if driving:
+				_car.set_touch_drive(_hud.get_touch_move())
+				_player.set_touch_move(Vector2.ZERO)
+			else:
+				want_fire = _hud.fire_pressed
+				_player.set_touch_move(_hud.get_touch_move(), _hud.is_touch_sprinting())
+				_car.set_touch_drive(Vector2.ZERO)
 		else:
 			want_fire = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) \
 				and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 	if _weapon != null:
 		_weapon.fire_requested = want_fire
-		_weapon.blocked = _state != UiState.PLAYING or _player.frozen
+		_weapon.blocked = _state != UiState.PLAYING or _player.frozen or driving
+
+	if _forage != null:
+		_forage.active = _state == UiState.PLAYING and _screenshot_path == "" and not driving
 
 	if _hud != null:
 		_hud.set_money(GameState.money)
@@ -317,6 +414,25 @@ func _process(delta: float) -> void:
 		_hud.set_lock_hint(_state == UiState.PLAYING and not _hud.touch_mode \
 			and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and _screenshot_path == "")
 		_hud.set_hint(_current_hint())
+		_update_minimap()
+
+
+func _advance_clock(delta: float) -> void:
+	GameState.day_clock += delta
+	if GameState.day_clock >= GameState.DAY_LENGTH:
+		GameState.day_clock -= GameState.DAY_LENGTH
+		GameState.day += 1
+		GameState.save()
+
+
+func _update_minimap() -> void:
+	var points: Array = [{"kind": "shop", "pos": Vector3(0.0, 0.0, -55.0)}]
+	for a in _animals:
+		if is_instance_valid(a) and a.data != null:
+			points.append({"kind": "animal", "pos": a.global_position, "aggressive": a.data.aggressive})
+	if GameState.has_car and _car != null:
+		points.append({"kind": "car", "pos": _car.global_position})
+	_hud.set_minimap(_player.global_position, points, _screenshot_path == "")
 
 
 func _tick_fps(delta: float) -> void:
@@ -348,14 +464,25 @@ func _tick_fps(delta: float) -> void:
 						_hud.set_quality_label(_quality_label())
 
 
+func _dist_xz(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
+
+
 func _current_hint() -> String:
 	if _state != UiState.PLAYING or _screenshot_path != "":
 		return ""
-	if _time - _play_started_at > 15.0:
-		return ""
-	if _hud != null and _hud.touch_mode:
-		return "Джойстик — движение · свайп справа — обзор · «Огонь» — выстрел"
-	return "WASD — движение · Shift — бег · ЛКМ — выстрел · Esc — пауза"
+	var touch := _hud != null and _hud.touch_mode
+	if _car != null and _car.driving:
+		return "Джойстик — ехать • «Машина» — выйти" if touch else "F — выйти • WASD — ехать"
+	if GameState.has_car and _car != null and _dist_xz(_player.global_position, _car.global_position) < 5.0:
+		return "Нажмите «Машина», чтобы сесть" if touch else "F — сесть в машину"
+	if _dist_xz(_player.global_position, Vector3(0.0, 0.0, -55.0)) < 7.0:
+		return "Нажмите «Магазин»" if touch else "B — открыть магазин"
+	if _time - _play_started_at < 15.0:
+		if touch:
+			return "Джойстик — движение · свайп справа — обзор · «Огонь» — выстрел"
+		return "WASD — движение · Shift — бег · ЛКМ — выстрел · Esc — пауза"
+	return ""
 
 
 # --------------------------------------------------------- состояния игры
@@ -367,8 +494,13 @@ func _start_game() -> void:
 	_play_started_at = _time
 	_hud.hide_menus()
 	_player.frozen = false
+	_set_animals_hold(false)
 	_capture_mouse()
-	_hud.toast("Охота началась. Олень уже где-то рядом…")
+	if _offline_report != "":
+		_hud.toast(_offline_report, 6.0)
+		_offline_report = ""
+	else:
+		_hud.toast("Охота началась. Лес полон зверей, магазин и деревня ждут к югу по тропинке")
 
 
 func _pause_game() -> void:
@@ -376,6 +508,7 @@ func _pause_game() -> void:
 		return
 	_state = UiState.PAUSED
 	_player.frozen = true
+	_set_animals_hold(true)
 	GameState.save()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_hud.show_pause()
@@ -387,7 +520,42 @@ func _resume_game() -> void:
 		return
 	_state = UiState.PLAYING
 	_hud.hide_menus()
-	_player.frozen = false
+	_set_animals_hold(false)
+	_player.frozen = _car != null and _car.driving
+	_capture_mouse()
+
+
+func _open_shop() -> void:
+	if _state != UiState.PLAYING or (_car != null and _car.driving):
+		return
+	_state = UiState.SHOP
+	_player.frozen = true
+	_set_animals_hold(true)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_hud.set_touch_ui_blocked(true)
+	_shop_ui.open_shop()
+	Sfx.play_ui()
+
+
+func _open_village() -> void:
+	if _state != UiState.PLAYING or (_car != null and _car.driving):
+		return
+	_state = UiState.VILLAGE
+	_player.frozen = true
+	_set_animals_hold(true)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_hud.set_touch_ui_blocked(true)
+	_shop_ui.open_village()
+	Sfx.play_ui()
+
+
+func _on_panels_closed() -> void:
+	if _state != UiState.SHOP and _state != UiState.VILLAGE:
+		return
+	_state = UiState.PLAYING
+	_set_animals_hold(false)
+	_player.frozen = _car != null and _car.driving
+	_hud.set_touch_ui_blocked(false)
 	_capture_mouse()
 
 
@@ -406,13 +574,34 @@ func _toggle_sound() -> void:
 
 func _reset_save() -> void:
 	GameState.reset_save()
-	Sfx.set_enabled(GameState.sound_enabled)
+	_shop_ui.external_unpaid = false
+	_shop_ui.external_blocked = false
+	if _workforce != null:
+		_workforce.reset_runtime()
+	if _car != null:
+		_car.driving = false
+		_car.speed = 0.0
+		_car.visible = false
+		_car.heading = 0.0
+		_car.rotation.y = 0.0
+		_car.global_position = TerrainMath.ground_pos(2.5, 34.0, 0.2)
+		_weapon.visible = true
 	_weapon.set_weapon(_load_weapon("rifle"))
+	if _village_world != null:
+		_village_world.refresh()
+	Sfx.set_enabled(GameState.sound_enabled)
 	_apply_quality(true)
 	_hud.set_sound_label("Звук: вкл" if GameState.sound_enabled else "Звук: выкл")
 	_hud.set_quality_label(_quality_label())
+	# Сброс ведёт на стартовое меню, как перезагрузка страницы в старой версии.
+	_shop_ui.close_all()
+	_state = UiState.START
 	_player.respawn()
-	_hud.toast("Прогресс сброшен")
+	_player.frozen = true
+	_set_animals_hold(true)
+	_hud.show_start()
+	if not _hud.touch_mode:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
 # -------------------------------------------------------------- графика
@@ -425,10 +614,11 @@ func _apply_quality(initial: bool) -> void:
 		_quality_level = "medium" if (_hud != null and _hud.touch_mode) else "high"
 	var scale := float(SCALE_BY_LEVEL.get(_quality_level, 1.0))
 	var vp := get_viewport()
-	var vp_rid := vp.get_viewport_rid()
 	# Чёткость прежде всего: на High масштаб 1.0 (родное разрешение), без TAA/FXAA.
-	RenderingServer.viewport_set_scaling_3d_mode(vp_rid, Viewport.SCALING_3D_MODE_BILINEAR)
-	RenderingServer.viewport_set_scaling_3d_scale(vp_rid, scale)
+	var vp_rid: RID = vp.call("get_viewport_rid") if vp.has_method("get_viewport_rid") else RID()
+	if vp_rid.is_valid() and RenderingServer.has_method("viewport_set_scaling_3d_mode"):
+		RenderingServer.viewport_set_scaling_3d_mode(vp_rid, Viewport.SCALING_3D_MODE_BILINEAR)
+		RenderingServer.viewport_set_scaling_3d_scale(vp_rid, scale)
 	var msaa := Viewport.MSAA_DISABLED
 	match _quality_level:
 		"medium":
@@ -436,7 +626,8 @@ func _apply_quality(initial: bool) -> void:
 		"high":
 			# ПК (Forward+): 4x. Телефон (Mobile): 2x — дешевле и всё ещё гладко.
 			msaa = Viewport.MSAA_2X if (_hud != null and _hud.touch_mode) else Viewport.MSAA_4X
-	RenderingServer.viewport_set_msaa_3d(vp_rid, msaa)
+	if vp_rid.is_valid() and RenderingServer.has_method("viewport_set_msaa_3d"):
+		RenderingServer.viewport_set_msaa_3d(vp_rid, msaa)
 	if _player != null and _player.camera != null:
 		_player.camera.far = float(FAR_BY_LEVEL.get(_quality_level, 800.0))
 	if _sun != null:
@@ -472,22 +663,23 @@ func _load_weapon(key: String) -> WeaponData:
 	return WeaponData.create_default(key)
 
 
-func _load_animal_data(key: String) -> AnimalData:
-	var path := "res://data/animals/%s.tres" % key
-	if ResourceLoader.exists(path):
-		var r := ResourceLoader.load(path) as AnimalData
-		if r != null:
-			return r
-	return AnimalData.create_default(key)
+func _load_all_animal_data() -> void:
+	for key in ["rabbit", "deer", "boar", "bear"]:
+		var path := "res://data/animals/%s.tres" % key
+		var r: AnimalData = null
+		if ResourceLoader.exists(path):
+			r = ResourceLoader.load(path) as AnimalData
+		_animal_cache[key] = r if r != null else AnimalData.create_default(key)
 
 
-func _select_weapon(key: String) -> void:
-	if key == "rifle":
-		if GameState.set_current_weapon("rifle"):
-			_weapon.set_weapon(_load_weapon("rifle"))
-			_hud.toast("Оружие: Винтовка")
+func _select_weapon(key: String, show_toast: bool = true) -> void:
+	if GameState.owns_weapon(key):
+		if GameState.set_current_weapon(key):
+			_weapon.set_weapon(_load_weapon(key))
+			if show_toast:
+				_hud.toast("Оружие: " + _load_weapon(key).display_name)
 	else:
-		_hud.toast("Этот ствол появится на этапе 4")
+		_hud.toast("Этот ствол ещё не куплен — магазин (B)")
 
 
 func _cycle_weapon_from_button() -> void:
@@ -504,7 +696,7 @@ func _on_weapon_kicked(pitch_rad: float) -> void:
 
 
 func _on_no_ammo(weapon_name: String) -> void:
-	_hud.toast("Нет патронов: %s (магазин — этап 4)" % weapon_name)
+	_hud.toast("Нет патронов: %s — магазин (B)" % weapon_name)
 	Sfx.play_ui()
 
 
@@ -524,31 +716,155 @@ func _on_player_health(h: float, max_h: float) -> void:
 
 # ------------------------------------------------------------------ животные
 
-func _spawn_deer(first: bool) -> void:
-	if _deer != null and is_instance_valid(_deer):
-		return
-	var d := Animal.new()
-	d.name = "Deer"
-	d.setup(_load_animal_data("deer"), _player, TerrainMath.ground_pos(0.0, 12.0))
-	add_child(d)
-	d.add_to_group("animals")
-	if first:
-		d.global_position = TerrainMath.ground_pos(3.5, 15.0, 0.2)
-		d.rotation.y = 0.6
+func _set_animals_hold(value: bool) -> void:
+	for a in _animals:
+		if is_instance_valid(a):
+			a.set_photo_hold(value)
+
+
+func _pick_animal_data() -> AnimalData:
+	var total := 0
+	for k in _animal_cache.keys():
+		total += int((_animal_cache[k] as AnimalData).spawn_weight)
+	var roll := randi_range(1, total)
+	for k in _animal_cache.keys():
+		roll -= int((_animal_cache[k] as AnimalData).spawn_weight)
+		if roll <= 0:
+			return _animal_cache[k]
+	return _animal_cache["deer"]
+
+
+func _spawn_initial_animals() -> void:
+	_spawn_animal("deer", TerrainMath.ground_pos(3.5, 15.0, 0.2), true)
+	while _animals.size() < ANIMAL_MAX:
+		_spawn_animal()
+
+
+func _spawn_animal(forced_key: String = "", forced_pos: Vector3 = Vector3.ZERO, has_pos: bool = false) -> Animal:
+	var data: AnimalData
+	if forced_key != "" and _animal_cache.has(forced_key):
+		data = _animal_cache[forced_key]
 	else:
-		d.global_position = TerrainMath.ground_pos(randf_range(-30.0, 30.0), randf_range(2.0, 44.0), 0.2)
-	d.died.connect(_on_deer_died)
-	_deer = d
+		data = _pick_animal_data()
+	var spawn_pos := forced_pos
+	if not has_pos:
+		spawn_pos = _find_spawn_pos()
+	var a := Animal.new()
+	a.name = "Animal_" + data.key
+	a.setup(data, _player, spawn_pos)
+	add_child(a)
+	a.global_position = spawn_pos + Vector3(0, 0.3, 0)
+	a.died.connect(_on_animal_died)
+	_animals.append(a)
+	if data.key == "deer" and (not is_instance_valid(_hero_deer)):
+		_hero_deer = a
+		a.rotation.y = 0.6
+	return a
 
 
-func _on_deer_died(animal: Animal, meat_added: int) -> void:
+func _find_spawn_pos() -> Vector3:
+	var fallback := TerrainMath.ground_pos(randf_range(-120.0, 120.0), randf_range(-140.0, 120.0))
+	for attempt in 12:
+		var x := randf_range(-185.0, 185.0)
+		var z := randf_range(-185.0, 185.0)
+		var xz := Vector2(x, z)
+		if xz.distance_to(Vector2(_player.global_position.x, _player.global_position.z)) < 25.0:
+			continue
+		if xz.distance_to(TerrainMath.VILLAGE_CENTER) < 26.0:
+			continue
+		if xz.distance_to(TerrainMath.FACTORY_POS) < 12.0:
+			continue
+		if xz.distance_to(TerrainMath.WAREHOUSE_POS) < 9.0:
+			continue
+		return TerrainMath.ground_pos(x, z)
+	return fallback
+
+
+func _on_animal_died(animal: Animal, meat_added: int) -> void:
 	if meat_added > 0:
 		_hud.toast("Добыто: %s, мяса +%d" % [animal.data.display_name, meat_added])
 	else:
 		_hud.toast("Склад полон — мясо не сохранено")
-	if _deer == animal:
-		_deer = null
-	_deer_respawn_t = 6.0
+	_animals.erase(animal)
+	if _hero_deer == animal:
+		_hero_deer = null
+
+
+func _hero_animal() -> Animal:
+	if is_instance_valid(_hero_deer):
+		return _hero_deer
+	var best: Animal = null
+	var best_d := 1e18
+	var camp := Vector2(0.0, 30.0)
+	for a in _animals:
+		if not is_instance_valid(a):
+			continue
+		var d := Vector2(a.global_position.x, a.global_position.z).distance_to(camp)
+		if d < best_d:
+			best_d = d
+			best = a
+	return best
+
+
+# ------------------------------------------------------------------ экономика
+
+func _on_econ_action(text: String) -> void:
+	if _hud != null:
+		_hud.toast(text)
+	if _village_world != null:
+		_village_world.refresh()
+
+
+func _on_car_purchased() -> void:
+	if _car != null:
+		_car.park_near(_player.global_position)
+
+
+func _on_job_finished(key: String, count: int) -> void:
+	var recipe: Dictionary = GameState.RECIPES_DATA.get(key, {})
+	var rname := String(recipe.get("name", key))
+	_hud.toast("Готово: %s ×%d" % [rname, count])
+	Sfx.play_buy()
+
+
+func _on_forage_got(item_name: String, amount: int) -> void:
+	_hud.toast("+%d %s" % [amount, item_name.to_lower()])
+	Sfx.play_ui()
+
+
+func _signed(v: int) -> String:
+	return ("+" if v >= 0 else "") + str(v)
+
+
+func _run_offline_if_needed() -> void:
+	var elapsed := int(Time.get_unix_time_from_system()) - GameState.saved_at_unix
+	if elapsed <= 5:
+		return
+	if GameState.hired_count() == 0 and GameState.job.is_empty():
+		return
+	GameState.suppress_saves = true
+	var res := _workforce.simulate_offline(elapsed)
+	GameState.suppress_saves = false
+	GameState.save()
+	var mins := int(round(float(int(res["seconds"])) / 60.0))
+	var suffix := ", зарплату не заплатили" if bool(res["unpaid"]) else ""
+	_offline_report = "Пока вас не было (%d мин): мяса %s, денег %s$%s" % [
+		mins, _signed(int(res["meat"])), _signed(int(res["money"])), suffix]
+
+
+# ------------------------------------------------------------------ машина
+
+func _toggle_car() -> void:
+	if _car == null or _state != UiState.PLAYING:
+		return
+	if _car.driving:
+		_car.exit_to_player()
+		_weapon.visible = true
+	elif GameState.has_car and _car.is_player_near(5.0):
+		_car.enter()
+		_weapon.visible = false
+	elif not GameState.has_car:
+		_hud.toast("Внедорожник — в магазине (B), 2400$")
 
 
 # --------------------------------------------------------------- скриншоты
@@ -564,11 +880,12 @@ func _start_screenshot_mode() -> void:
 
 
 func _apply_cam_preset(preset: String) -> void:
+	var hero := _hero_animal()
 	match preset:
 		"deer":
-			if _deer != null and is_instance_valid(_deer):
-				_deer.set_photo_hold(true)
-				var deer_pos := _deer.global_position
+			if hero != null:
+				hero.set_photo_hold(true)
+				var deer_pos := hero.global_position
 				_player.global_position = TerrainMath.ground_pos(deer_pos.x + 3.4, deer_pos.z + 4.4, 0.3)
 				var d := deer_pos - _player.global_position
 				d.y = 0.0
@@ -579,21 +896,21 @@ func _apply_cam_preset(preset: String) -> void:
 			_player.global_position = TerrainMath.ground_pos(0.0, 30.0, 0.3)
 			_player.yaw = 2.1
 			_player.pitch = 0.02
-			if _deer != null and is_instance_valid(_deer):
-				_deer.set_photo_hold(true)
+			if hero != null:
+				hero.set_photo_hold(true)
 		"night":
 			GameState.day_clock = 0.80 * GameState.DAY_LENGTH
 			_player.global_position = TerrainMath.ground_pos(0.0, 28.0, 0.3)
 			_player.yaw = 0.5
 			_player.pitch = -0.05
-			if _deer != null and is_instance_valid(_deer):
-				_deer.set_photo_hold(true)
+			if hero != null:
+				hero.set_photo_hold(true)
 		_: # spawn
 			_player.global_position = TerrainMath.ground_pos(0.0, 30.0, 0.3)
 			_player.yaw = 0.12
 			_player.pitch = -0.03
-			if _deer != null and is_instance_valid(_deer):
-				_deer.set_photo_hold(true)
+			if hero != null:
+				hero.set_photo_hold(true)
 	_player.velocity = Vector3.ZERO
 	_player.look(Vector2.ZERO)
 
@@ -619,6 +936,7 @@ func _save_screenshot_default() -> void:
 	DirAccess.make_dir_recursive_absolute("user://screenshots")
 	var stamp := Time.get_datetime_string_from_system().replace(":", "-").replace("T", "_")
 	var path := "user://screenshots/hunt_%s.png" % stamp
+	await RenderingServer.frame_post_draw
 	var img := get_viewport().get_texture().get_image()
 	if img != null and not img.is_empty() and img.save_png(path) == OK:
 		_hud.toast("Скриншот сохранён")
