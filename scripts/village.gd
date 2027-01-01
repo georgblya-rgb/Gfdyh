@@ -353,7 +353,9 @@ func _split_house_mesh(am: ArrayMesh) -> ArrayMesh:
 	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
 	var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
 	var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
-	var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+	var colors := PackedColorArray()
+	if arrays[Mesh.ARRAY_COLOR] != null:
+		colors = arrays[Mesh.ARRAY_COLOR]
 	var idxs: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
 	if verts.is_empty() or normals.is_empty() or uvs.is_empty():
 		return null

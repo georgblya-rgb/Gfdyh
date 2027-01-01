@@ -301,7 +301,7 @@ func _stage2_checks(main: Node) -> void:
 	var simg := Image.load_from_file("res://assets/textures/stars.png")
 	check(simg != null and simg.get_width() == 2048, "звёзды2: новая текстура 2048 (круглые мягкие точки)")
 	var rb_img := Image.load_from_file("res://assets/textures/grass_blades_b.png")
-	check(rb_img != null and rb_img.has_alpha(), "трава2: вид B с альфой")
+	check(rb_img != null and rb_img.get_format() == Image.FORMAT_RGBA8, "трава2: вид B с альфой (RGBA8)")
 	# Трава: три вида в скаттере мира.
 	var wb = main.get("_world_builder")
 	check(wb != null, "мир2: world_builder есть")
