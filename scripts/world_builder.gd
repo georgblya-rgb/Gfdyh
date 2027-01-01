@@ -46,6 +46,7 @@ var _has_focus := false
 var _aim_boost := false
 var _quality := "high"
 var _eval_t := 0.0
+var _prep_warned := false ## краш-диагностика: воркер-преп хоть раз упал в фолбэк
 var _mmi_pool: Array[MultiMeshInstance3D] = []
 
 
@@ -482,15 +483,21 @@ func _process(delta: float) -> void:
 		if not _prepped.has(key) and not _inflight.has(key):
 			_submit_prep(key)
 	var budget_end := Time.get_ticks_usec() + FRAME_BUDGET_US
-	while not _pending.is_empty() and Time.get_ticks_usec() < budget_end:
-		var key: String = _pending[0]
-		if _prepped.has(key):
-			_pending.pop_front()
-			_pending_prio.erase(key)
-			_create_chunk(key, _prepped[key])
-			_prepped.erase(key)
-		else:
-			break
+	# Создаём любые готовые (приоритет — порядок _pending), не только
+	# голову: один битый преп не должен блокировать остальные чанки.
+	var progressed := true
+	while progressed and Time.get_ticks_usec() < budget_end:
+		progressed = false
+		for key_v in _pending.duplicate():
+			var key := String(key_v)
+			if _prepped.has(key):
+				_pending.erase(key)
+				_pending_prio.erase(key)
+				_create_chunk(key, _prepped[key])
+				_prepped.erase(key)
+				progressed = true
+				if Time.get_ticks_usec() >= budget_end:
+					break
 
 
 func _evaluate_chunks() -> void:
@@ -582,6 +589,14 @@ func _collect_preps() -> void:
 			var res: Variant = WorkerThreadPool.wait_for_task_completion(task_id)
 			if res is Dictionary:
 				_prepped[key] = res
+			else:
+				# Воркер вернул мусор/ошибку: синхронный фолбэк в главном
+				# потоке (ошибки препары всплывут SCRIPT ERROR в лог, а не
+				# молча заблокируют очередь загрузки навсегда).
+				if not _prep_warned:
+					_prep_warned = true
+					print("BOOT: chunk prep worker failed -> main-thread fallback")
+				_prepped[key] = _prep_chunk_data(key)
 			_inflight.erase(key)
 
 
