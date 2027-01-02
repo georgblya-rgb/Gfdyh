@@ -1,0 +1,11 @@
+.godot/
+.export/
+android/build/
+build/
+*.apk
+*.aab
+.DS_Store
+.vscode/
+*.tmp
+
+ladder/gen/

@@ -1,0 +1,90 @@
+Охота 3D (Godot) — источники и лицензии
+========================================
+
+Код игры (GDScript в scripts/, data/, tools/)
+  Написан для этого проекта. Лицензия та же, что у репозитория в целом.
+
+Процедурные текстуры (assets/textures/*.png)
+  Оригинальные, сгенерированы скриптом tools/generate_textures.py
+  (земля, травинки, кора, дерево, листва, вспышка выстрела). CC0.
+
+Этап 2/3 (zadanie стр. 6), tools/gen_stage2_textures.py — тоже CC0:
+  - stars.png: круглые мягкие звёзды 2048x1024 (заменила крестики);
+  - grass_blades_b.png / grass_blades_c.png: 2-й и 3-й виды пучков травы;
+  - spruce_branch.png: хвоя-карточка ярусных елей;
+  - rain_drop.png: мягкая капля дождя;
+  - shingle.png: кровля гонт (дома).
+Персонажи/здания (Kenney/Quaternius CC0) — см. 3D-МОДЕЛИ ниже; текстура
+colormap домов не поставляется, поэтому материалы домов перекрашивает
+код village.gd (стены — wood.png, крыша — shingle.png).
+
+Шрифт Montserrat (assets/fonts/Montserrat-Regular.ttf, Montserrat-Bold.ttf)
+  Автор: Julieta Ula и контрибуторы проекта Montserrat.
+  Лицензия: SIL Open Font License 1.1 — текст в
+  assets/fonts/LICENSE_Montserrat.txt.
+  Источник: https://github.com/JulietaUla/Montserrat
+
+Godot Engine
+  Движок не входит в репозиторий. Лицензия движка: MIT.
+
+3D-МОДЕЛИ (все — CC0 1.0 Universal, проверено по LICENSE репозитория-
+источника 2027-01-01; атрибуция по CC0 не требуется, но авторы указаны)
+  Скачаны из перепаковки Touhid-HZ/shooter-asset-library
+  (https://github.com/Touhid-HZ/shooter-asset-library), чьи LICENSE и
+  ATTRIBUTION.md подтверждают CC0 для всех моделей Kenney/Quaternius:
+
+  - assets/models/weapons/rifle.glb
+      Quaternius, "50 Low Poly Guns" (q-guns50-assaultrifle-1), CC0.
+  - assets/models/weapons/shotgun.glb
+      Quaternius, "50 Low Poly Guns" (q-guns50-shotgun-1), CC0.
+  - assets/models/weapons/sniper.glb
+      Quaternius, "50 Low Poly Guns" (q-guns50-sniperrifle-1), CC0.
+  - assets/models/vehicles/suv.glb
+      Kenney, "Car Kit" (k-car-suv), CC0, https://kenney.nl
+  - assets/models/env/pine_tall_a.glb
+      Kenney, "Nature Kit" (k-nature-tree-pinetalla), CC0.
+  - assets/models/env/pine_quaternius_1.glb
+      Quaternius, "150 Low Poly Nature Models" (q-nature150-pinetree-1), CC0.
+  - assets/models/buildings/house_a.glb, house_b.glb, house_c.glb
+      Kenney, "Modular Buildings" (k-modular-buildings-building-sample-
+      house-a/b/c), CC0.
+
+МОДЕЛИ ЖИВОТНЫХ
+  Настоящих моделей пока нет — стоят помеченные процедурные заглушки из
+  примитивов (scripts/animal.gd, подпись «ЗАГЛУШКА» над зверем).
+  Проверенные источники без нужных видов:
+  - Vuena/free-game-assets-mega-starter-cc0 (CC0): животные — только кот,
+    лиса, сова (риг, 12 анимаций). Не redistributed: нет зайца/оленя/
+    кабана/медведя.
+  - cecles/kit-cidade-lowpoly: репозиторий не найден (404).
+  Что нужно положить — см. ASSETS_TODO.txt; каждый новый источник
+  дописывать сюда (автор + лицензия + URL + дата).
+
+МОДЕЛИ ЖИВОТНЫХ (этап 3, 2027-01-01; все файлы проверены по лицензии
+источника и распарсены: скелет, клипы, треугольники; в репозиторий
+положены только нужные файлы):
+
+  Источник А: sabertoothlyon/rigged-models
+    https://github.com/sabertoothlyon/rigged-models
+    manifest.json: license CC0-1.0 (Grab3D, CC0), поле pullUrl.
+  - assets/models/animals/boar.glb          Wild Boar (CC0, 14 648 треуг.)
+  - assets/models/animals/bear.glb          Grizzly Bear (CC0, 13 972)
+  - assets/models/animals/deer.glb          Red Deer Stag (CC0, 24 000)
+  - assets/models/animals/wolf.glb          Arctic Wolf (CC0, 12 884)
+  - assets/models/animals/snow_leopard.glb  Snow Leopard (CC0, 9 192)
+  - assets/models/animals/otter.glb         River Otter (CC0, 24 000)
+
+  Источник Б: cdomotor-g/game1, папка assets/models/quaternius-animals
+    https://github.com/cdomotor-g/game1/tree/main/assets/models/quaternius-animals
+    License.txt внутри пакета: CC0 1.0 Universal (Quaternius).
+  - assets/models/animals/stag.gltf   Stag (CC0, 3 670 треуг.)
+  - assets/models/animals/fox.gltf    Fox (CC0, 1 848)
+  - assets/models/animals/horse.gltf  Horse (CC0, 2 182)
+  - assets/models/animals/bull.gltf   Bull (CC0, 2 418)
+
+  Процедурные PBR-текстуры (этап 3, tools/generate_pbr.py, CC0 — свои):
+  ground/bark/wood/rock normal+roughness из существующих albedo
+  (Sobel-нормали, шумовая roughness); rock_diffuse.png — процедурный
+  камень. Внешние Poly Haven/ambientCG из среды сборки недоступны.
+
+Требование проекта: только CC0 или совместимые свободные лицензии.

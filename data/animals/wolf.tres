@@ -1,0 +1,15 @@
+[gd_resource type="Resource" script_class="AnimalData" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/animal_data.gd" id="1_animal"]
+
+[resource]
+script = ExtResource("1_animal")
+key = "wolf"
+display_name = "Волк"
+health = 3
+speed = 7.0
+reaction_distance = 18.0
+contact_damage = 12.0
+meat_amount = 3
+spawn_weight = 2
+aggressive = true

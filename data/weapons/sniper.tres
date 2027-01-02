@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="WeaponData" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/weapon_data.gd" id="1_weapon"]
+
+[resource]
+script = ExtResource("1_weapon")
+key = "sniper"
+display_name = "Снайпер"
+damage = 5
+range_m = 340.0
+fire_interval = 1.1
+spread = 0.0
+pellets = 1
+price = 1700
+ammo_price = 18
+ammo_pack = 6
+start_ammo = 0
+mag_size = 5
+reload_time = 2.6

@@ -1,0 +1,65 @@
+ЧТО УЖЕ УСТАНОВЛЕНО / ЧТО ЕЩЁ НУЖНО ПОЛОЖИТЬ В ПРОЕКТ
+======================================================
+
+УСТАНОВЛЕНО (настоящие CC0 .glb, источники в CREDITS.txt):
+  assets/models/weapons/rifle.glb    — Quaternius 50 Low Poly Guns (CC0)
+  assets/models/weapons/shotgun.glb  — Quaternius (CC0)
+  assets/models/weapons/sniper.glb   — Quaternius (CC0)
+  assets/models/vehicles/suv.glb     — Kenney Car Kit SUV (CC0)
+  assets/models/env/pine_tall_a.glb  — Kenney Nature, сосна (CC0)
+  assets/models/env/pine_quaternius_1.glb — Quaternius Nature, сосна (CC0)
+  assets/models/buildings/house_a.glb / house_b.glb / house_c.glb
+                                     — Kenney Modular Buildings (CC0)
+Все они скачаны из Touhid-HZ/shooter-asset-library (перепаковка Kenney/
+Quaternius; CC0 проверен по LICENSE репозитория). Код подгоняет их размер
+и ориентацию автоматически (scripts/model_fitter.gd).
+
+ОСТАЛОСЬ — ЖИВОТНЫЕ (приоритет): модели со скелетом и анимациями
+  Куда класть: assets/models/animals/
+    deer.glb, rabbit.glb, boar.glb, bear.glb
+  Требования к каждому файлу:
+    - Rig со следующими именами анимаций (Godot AnimationPlayer):
+      idle, walk, run, eat, hit, death; для кабана и медведя ещё attack
+      (допустимы имена с префиксом вида "Deer|Idle" — код ищет подстроку,
+      но чистые имена надёжнее)
+    - Начало координат — на земле между ног, морда смотрит в -Z
+      (как нынешние заглушки), рост в холке примерно:
+      заяц 0.35 м, олень 1.1 м, кабан 0.9 м, медведь 1.3 м
+    - PBR-материалы с текстурами 2K (шерсть)
+    - Лицензия CC0 или совместимая; источник ОБЯЗАТЕЛЬНО в CREDITS.txt
+  Замена произойдёт сама: animal.gd сначала ищет этот .glb и играет
+  анимации AnimationPlayer'ом по состояниям ИИ, и только если файла нет —
+  собирает помеченную заглушку из примитивов.
+
+Почему животные не установлены сейчас (проверено 2027-01-01):
+  - Vuena/free-game-assets-mega-starter-cc0 (CC0 подтверждён): животные
+    только кот, лиса и сова — нужных видов (заяц/олень/кабан/медведь) нет,
+    подменять вид другой моделью не стали.
+  - Touhid-HZ/shooter-asset-library (CC0 подтверждён): из животных только
+    прототипы лошади/бизона/собаки без рига и анимаций.
+  - cecles/kit-cidade-lowpoly: репозиторий отдаёт 404 (не существует).
+  Где брать дальше (проверить лицензию конкретного пака!):
+    - Quaternius (Ultimate Animated Animal Pack и др.) — ригнутые звери
+    - Kenney — у его животных обычно нет нужных анимаций, годится только
+      если готовы анимировать сами
+    - Poly Haven / ambientCG — в основном текстуры, не ригнутые модели
+
+НЕ БЛОКЕРЫ (по желанию):
+  - Фототекстуры Poly Haven/ambientCG вместо процедурных: те же имена
+    файлов в assets/textures/ (ground_diffuse.png — бесшовная 2K и т.д.).
+  - Записанные звуки выстрелов в assets/audio/ + замена синтеза в sfx.gd
+    (сейчас звук полностью процедурный, файлов не требует).
+
+ДОПОЛНЕНИЕ (этап 2, блок 4 — повторный поиск 2027-01-01):
+  - GitHub search: CC0-ригнутых .glb нужных видов (deer/boar/bear/rabbit)
+    с анимациями НЕ НАЙДЕНО. Vuena/free-low-poly-animals-cc0 — снова только
+    cat/fox/owl. mpark070/blender-render-farm — husky/wolf. Procedural-
+    Animal-Studio (MIT) — код-генератор без готовых .glb в репозитории.
+  ТОЧНЫЕ ССЫЛКИ ДЛЯ РУЧНОЙ ЗАГРУЗКИ (песочница не ходит на эти хосты):
+    1) Quaternius "Ultimate Animal Pack" (CC0): https://quaternius.com/packs/ultimateanimalpack.html
+       Скачать ZIP, внутри выбрать deer / pig(boar) / bear / rabbit .glb
+       с анимациями, положить в assets/models/animals/ с именами выше.
+    2) Тот же пак на itch.io (поиск "Quaternius Ultimate Animal Pack").
+    3) OpenGameArt, поиск "deer rigged": https://opengameart.org/art-search-advanced?keys=deer+rigged
+       (проверять лицензию КАЖДОГО файла: нужна CC0 или CC-BY).
+  После загрузки: НЕ запускать чужие скрипты из пака; только .glb/.png.
